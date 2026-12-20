@@ -34,12 +34,12 @@ Clone directly into your agent's global skills folder:
 
 **Google Antigravity (Windows):**
 ```powershell
-git clone https://github.com/<your-username>/prospect-growth-audit.git "$env:USERPROFILE\.gemini\antigravity\skills\prospect-growth-audit"
+git clone https://github.com/DevShopifyWP/prospect-growth-audit.git "$env:USERPROFILE\.gemini\antigravity\skills\prospect-growth-audit"
 ```
 
 **Google Antigravity / macOS & Linux:**
 ```bash
-git clone https://github.com/<your-username>/prospect-growth-audit.git ~/.gemini/antigravity/skills/prospect-growth-audit
+git clone https://github.com/DevShopifyWP/prospect-growth-audit.git ~/.gemini/antigravity/skills/prospect-growth-audit
 ```
 
 **Optional agency-name protection** (blocks accidental mentions of your agency in cold emails and reply notes):
