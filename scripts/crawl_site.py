@@ -848,10 +848,14 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=4, help="Concurrent workers 1-8 (default: 4)")
     ap.add_argument("--delay", type=float, default=0.15, help="Minimum delay between requests in seconds")
     ap.add_argument("--no-sitemap", action="store_true", help="Skip automatic sitemap seeding")
+    ua_group = ap.add_mutually_exclusive_group()
+    ua_group.add_argument("--user-agent", help="Custom User-Agent header for crawl requests")
+    ua_group.add_argument("--browser-ua", action="store_true", help="Use browser UA for explicit rendering-parity checks")
     ap.add_argument("--out", help="Write JSON report to path instead of stdout")
     ap.add_argument("--markdown", help="Optional path to write Markdown crawl summary")
     args = ap.parse_args()
 
+    ua = pc.BROWSER_PARITY_USER_AGENT if args.browser_ua else (args.user_agent or None)
     report = crawl_site(
         args.url,
         max_pages=max(1, min(args.max_pages, 500)),
@@ -859,6 +863,7 @@ def main() -> int:
         delay=max(0.0, args.delay),
         respect_sitemap=not args.no_sitemap,
         max_sitemap_urls=max(100, min(args.max_sitemap_urls, 5000)),
+        user_agent=ua,
     )
     if args.markdown:
         Path(args.markdown).write_text(render_markdown(report), encoding="utf-8")

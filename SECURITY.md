@@ -1,5 +1,8 @@
 # Security Policy
 
+## Supported Versions
+Only the latest minor release of the latest major version receives security fixes.
+
 ## Reporting a Vulnerability
 If you find a security issue (such as an SSRF bypass or DNS-rebinding gap in `scripts/preflight_check.py`, a path-traversal edge case in `scripts/drift_monitor.py`, an XML/HTML injection issue, or a prompt-injection weakness in the skill prompts), please report it privately via the GitHub Security Advisories form:
 

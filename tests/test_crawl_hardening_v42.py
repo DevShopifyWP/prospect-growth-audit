@@ -371,5 +371,18 @@ class TestRollingExecutorPolitenessT9(unittest.TestCase):
             self.assertGreaterEqual(round(curr - prev, 6), 0.5)
 
 
+class TestCrawlCliUserAgentT10(unittest.TestCase):
+    def test_user_agent_and_browser_ua_mutually_exclusive(self):
+        import subprocess
+
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "crawl_site.py"), "https://example.com/", "--user-agent", "CustomBot/1.0", "--browser-ua"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("not allowed with argument", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

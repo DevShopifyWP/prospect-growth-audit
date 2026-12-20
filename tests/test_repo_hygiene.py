@@ -139,6 +139,13 @@ class TestPublicRepoHygiene(unittest.TestCase):
             self.assertGreater(t_idx, 0, f"Missing bullet: {title}")
             self.assertLess(t_idx, note_idx, f"{title} must appear before Compliance Note")
 
+    def test_readme_cli_scripts_exist(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        refs = sorted(set(re.findall(r"\bscripts/([A-Za-z0-9_]+\.py)\b", readme)))
+        self.assertGreater(len(refs), 0)
+        for name in refs:
+            self.assertTrue((ROOT / "scripts" / name).is_file(), f"README references missing script: scripts/{name}")
+
 
 if __name__ == "__main__":
     unittest.main()
