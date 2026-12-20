@@ -17,7 +17,7 @@ def _load_scoring_config() -> dict:
         except Exception:
             pass
     return {
-        "rubric_version": "1.0.0",
+        "rubric_version": "1.1.0",
         "pillar_weights": {
             "technical_crawl": 0.20,
             "performance_cwv": 0.15,
@@ -28,7 +28,7 @@ def _load_scoring_config() -> dict:
         },
         "pillar_labels": {
             "technical_crawl": "Technical & Crawl",
-            "performance_cwv": "Performance & CWV (Lab)",
+            "performance_cwv": "Performance & Core Web Vitals",
             "onpage_content": "On-Page & Content",
             "structured_data": "Structured Data & Schema",
             "ai_search_readiness": "AI Search Access & Readiness",
@@ -43,7 +43,7 @@ def _load_scoring_config() -> dict:
 
 
 _SCORING_CFG = _load_scoring_config()
-RUBRIC_VERSION: str = str(_SCORING_CFG.get("rubric_version", "1.0.0"))
+RUBRIC_VERSION: str = str(_SCORING_CFG.get("rubric_version", "1.1.0"))
 PILLAR_WEIGHTS: dict[str, float] = _SCORING_CFG["pillar_weights"]
 PILLAR_LABELS: dict[str, str] = _SCORING_CFG["pillar_labels"]
 STATUS_SCORE: dict[str, float] = _SCORING_CFG["status_scores"]
@@ -354,7 +354,7 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
         possible = sum(float(c.get("weight", 1.0)) for c in measured)
         p_score = round((earned / possible) * 100, 1) if possible > 0 else None
 
-        pillars[pid] = {
+        p_entry = {
             "label": PILLAR_LABELS[pid],
             "weight_pct": round(pweight * 100),
             "score": p_score,
@@ -362,6 +362,15 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
             "measured_checks": len(measured),
             "total_checks": len(p_checks),
         }
+        if pid == "performance_cwv":
+            data_sources: dict[str, int] = {}
+            for c in p_checks:
+                src = str(c.get("source") or "unknown")
+                data_sources.setdefault(src, 0)
+                if c["status"] in STATUS_SCORE:
+                    data_sources[src] += 1
+            p_entry["data_sources"] = dict(sorted(data_sources.items()))
+        pillars[pid] = p_entry
         if p_score is not None:
             weighted_sum += p_score * pweight
             active_weight_total += pweight
@@ -426,6 +435,13 @@ def render_markdown(sc: dict) -> str:
     for p in sc["pillars"].values():
         sc_txt = f"{p['score']}/100" if p["score"] is not None else "Unverified"
         lines.append(f"| {p['label']} | {p['weight_pct']}% | {sc_txt} | `{p['grade']}` | `{p['measured_checks']}/{p['total_checks']}` |")
+    perf = sc["pillars"].get("performance_cwv") or {}
+    perf_sources = perf.get("data_sources")
+    if isinstance(perf_sources, dict):
+        active = [f"{src} {cnt}" for src, cnt in sorted(perf_sources.items()) if cnt > 0]
+        if active:
+            lines.append("")
+            lines.append(f"Sources: {', '.join(active)}")
 
     if sc["top_fixes"]:
         lines += ["", "## Top Priority Fixes (By Weighted Rubric Recovery)", ""]

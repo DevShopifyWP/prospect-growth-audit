@@ -76,6 +76,40 @@ class TestScoreAudit(unittest.TestCase):
         self.assertIn("Evidence-based Audit Health Rubric", md)
         self.assertIn("Overflow at 390px", md)
 
+    def test_performance_pillar_data_sources_and_drift_rubric_mismatch(self):
+        import drift_monitor as dm
+
+        pf = {
+            "homepage_trace": {
+                "final_status": 200,
+                "cache_and_server_headers": {"cache-control": "public, max-age=300"},
+            }
+        }
+        psi = {
+            "status": "ok",
+            "field_data_available": True,
+            "origin_fallback": False,
+            "strategy": "mobile",
+            "crux_field_metrics": {
+                "LCP_ms": {"percentile": 1800, "category": "FAST"},
+                "INP_ms": {"percentile": 120, "category": "FAST"},
+                "CLS": {"percentile": 0.05, "category": "FAST"},
+            },
+        }
+        checks = sa.apply_psi_checks(sa.seed_checks_from_preflight(pf), psi)
+        sc = sa.compute_scorecard(checks, domain="perf.test")
+        perf = sc["pillars"]["performance_cwv"]
+        self.assertEqual(sc["rubric_version"], "1.1.0")
+        self.assertEqual(perf["label"], "Performance & Core Web Vitals")
+        self.assertEqual(perf["data_sources"], {"browser": 0, "crux": 3, "preflight": 1})
+        self.assertIn("Sources: crux 3, preflight 1", sa.render_markdown(sc))
+
+        events = dm.diff_snapshots(
+            {"rubric_version": "1.0.0", "overall_score": 80.0},
+            {"rubric_version": "1.1.0", "overall_score": 82.0},
+        )
+        self.assertTrue(any(e["rule"] == "rubric_version_mismatch" for e in events))
+
 
 if __name__ == "__main__":
     unittest.main()
