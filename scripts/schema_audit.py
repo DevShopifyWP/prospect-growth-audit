@@ -10,9 +10,30 @@ from pathlib import Path
 STAGING_HINTS = ("mybluehost.me", "wpengine.com", "kinsta.cloud", "pantheonsite.io", "staging.", "dev.", "localhost")
 
 DEPRECATED_OR_RESTRICTED = {
-    "HowTo": "Google removed HowTo rich results in September 2023 (valid Schema.org, but no Google rich result eligibility).",
-    "FAQPage": "Google restricted FAQPage rich results in August 2023 to authoritative government and healthcare websites.",
+    "HowTo": "HowTo (Google removed rich results in September 2023): valid Schema.org; no longer shown as a Google rich result; harmless.",
+    "FAQPage": "FAQPage (Google restricted rich results in August 2023 to well-known authoritative government and health websites): valid Schema.org; no longer shown as a Google rich result for most sites; harmless.",
 }
+
+
+def _load_feature_status() -> dict[str, str]:
+    status_path = Path(__file__).resolve().parent.parent / "references" / "google-feature-status.json"
+    if status_path.is_file():
+        try:
+            entries = json.loads(status_path.read_text(encoding="utf-8"))
+            if isinstance(entries, list):
+                loaded = {
+                    str(e["type"]): str(e["message"])
+                    for e in entries
+                    if isinstance(e, dict) and e.get("type") and e.get("message")
+                }
+                if loaded:
+                    return loaded
+        except Exception:
+            pass
+    return dict(DEPRECATED_OR_RESTRICTED)
+
+
+FEATURE_STATUS_MESSAGES = _load_feature_status()
 
 REQUIRED_FIELDS = {
     "Organization": ("name", "url"),
@@ -88,8 +109,8 @@ def audit_jsonld_blocks(blocks: list[str]) -> dict:
             nt_list = [nt] if isinstance(nt, str) else ([str(x) for x in nt] if isinstance(nt, list) else [])
             for t in nt_list:
                 types_seen.append(t)
-                if t in DEPRECATED_OR_RESTRICTED:
-                    findings.append({"severity": "INFO", "type": t, "block": idx, "message": DEPRECATED_OR_RESTRICTED[t]})
+                if t in FEATURE_STATUS_MESSAGES:
+                    findings.append({"severity": "INFO", "type": t, "block": idx, "message": FEATURE_STATUS_MESSAGES[t]})
                 for req in REQUIRED_FIELDS.get(t, ()):
                     val = node.get(req)
                     if val is None or val == "" or val == []:

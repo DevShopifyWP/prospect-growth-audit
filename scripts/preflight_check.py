@@ -42,6 +42,8 @@ AI_BOTS = {
     "apple_training_token": ["Applebot-Extended"],
     "ai_training": ["GPTBot", "ClaudeBot", "anthropic-ai", "CCBot", "Meta-ExternalAgent"],
     "ai_search_and_user": ["OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "PerplexityBot"],
+    # Per Google's user-triggered fetchers docs, these generally ignore robots.txt (reported neutrally; never scored).
+    "google_user_triggered": ["Google-NotebookLM"],
 }
 
 LIVE_SEARCH_PROBE_UAS = {
@@ -1027,6 +1029,11 @@ def main() -> int:
         parsed_robots = parse_robots(robots_res["content"])
         parsed_robots_compact = {k: v for k, v in parsed_robots.items() if k != "groups"}
         robots_info.update(parsed_robots_compact)
+        robots_info["google_user_triggered_note"] = (
+            "Per Google's crawler documentation, user-triggered fetchers (e.g., Google-NotebookLM, "
+            "supported until August 2026 before transitioning to Google-GeminiNotebook) generally ignore "
+            "robots.txt rules; robots.txt is not the control point (informational only, unscored)."
+        )
         sitemaps_found = parsed_robots["sitemaps_declared"]
 
     sitemap_target = sitemaps_found[0] if sitemaps_found else f"{final_origin}/sitemap.xml"

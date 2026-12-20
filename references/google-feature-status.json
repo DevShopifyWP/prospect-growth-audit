@@ -1,0 +1,37 @@
+[
+  {
+    "type": "HowTo",
+    "status": "removed",
+    "message": "HowTo (Google removed rich results in September 2023): valid Schema.org; no longer shown as a Google rich result; harmless.",
+    "source_url": "https://developers.google.com/search/blog/2023/08/howto-faq-changes",
+    "verified_on": "2026-12-20"
+  },
+  {
+    "type": "FAQPage",
+    "status": "restricted",
+    "message": "FAQPage (Google restricted rich results in August 2023 to well-known authoritative government and health websites): valid Schema.org; no longer shown as a Google rich result for most sites; harmless.",
+    "source_url": "https://developers.google.com/search/blog/2023/08/howto-faq-changes",
+    "verified_on": "2026-12-20"
+  },
+  {
+    "type": "ClaimReview",
+    "status": "removed",
+    "message": "ClaimReview (Google announced phase-out June 12, 2025): valid Schema.org; no longer shown as a Google rich result; harmless.",
+    "source_url": "https://developers.google.com/search/blog/2025/06/simplifying-search-results",
+    "verified_on": "2026-12-20"
+  },
+  {
+    "type": "SpecialAnnouncement",
+    "status": "removed",
+    "message": "SpecialAnnouncement (Google announced phase-out June 12, 2025; docs removed Sept 9, 2025): valid Schema.org; no longer shown as a Google rich result; harmless.",
+    "source_url": "https://developers.google.com/search/blog/2025/06/simplifying-search-results",
+    "verified_on": "2026-12-20"
+  },
+  {
+    "type": "PracticeProblem",
+    "status": "removed",
+    "message": "PracticeProblem (Google announced deprecation Nov 2025; docs removed Jan 6, 2026): valid Schema.org; no longer shown as a Google rich result; harmless.",
+    "source_url": "https://developers.google.com/search/updates",
+    "verified_on": "2026-12-20"
+  }
+]

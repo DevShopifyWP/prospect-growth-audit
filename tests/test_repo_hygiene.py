@@ -1,6 +1,9 @@
+import datetime
+import json
 import re
 import unittest
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,6 +72,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "scripts/validate_deliverables.py",
             "references/audit-template.md",
             "references/cold-email-spec.md",
+            "references/google-feature-status.json",
             "references/google-standards.md",
             "references/inspection-checklists.md",
             "references/modes.md",
@@ -78,6 +82,48 @@ class TestPublicRepoHygiene(unittest.TestCase):
         ]
         for rel in required:
             self.assertTrue((ROOT / rel).is_file(), f"Missing required file: {rel}")
+
+    def test_google_feature_status_schema_and_hosts(self):
+        allowed_hosts = {"developers.google.com", "status.search.google.com"}
+        data = json.loads((ROOT / "references/google-feature-status.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(data, list)
+        self.assertGreater(len(data), 0)
+        types = set()
+        for entry in data:
+            self.assertIn("type", entry)
+            self.assertIn(entry["status"], {"removed", "restricted"})
+            self.assertIn("message", entry)
+            parsed = urlparse(entry["source_url"])
+            self.assertEqual(parsed.scheme, "https", f"Non-HTTPS source_url for {entry['type']}")
+            self.assertIn(parsed.hostname, allowed_hosts, f"Disallowed host for {entry['type']}: {parsed.hostname}")
+            datetime.date.fromisoformat(entry["verified_on"])
+            types.add(entry["type"])
+        self.assertNotIn("Dataset", types)
+
+    def test_google_feature_status_not_stale(self):
+        data = json.loads((ROOT / "references/google-feature-status.json").read_text(encoding="utf-8"))
+        newest = max(datetime.date.fromisoformat(e["verified_on"]) for e in data)
+        age_days = (datetime.date.today() - newest).days
+        self.assertLessEqual(age_days, 365, f"google-feature-status.json newest verified_on ({newest}) is {age_days} days old (>365)")
+
+    def test_schema_audit_emits_info_only_for_phased_out_types(self):
+        import sys
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import schema_audit as sa  # noqa: E402
+
+        blocks = [
+            json.dumps({"@context": "https://schema.org", "@type": t})
+            for t in ("HowTo", "FAQPage", "ClaimReview", "SpecialAnnouncement", "PracticeProblem")
+        ]
+        rep = sa.audit_jsonld_blocks(blocks)
+        self.assertEqual(rep["counts"]["ERROR"], 0)
+        self.assertEqual(rep["counts"]["WARNING"], 0)
+        self.assertEqual(rep["counts"]["INFO"], 5)
+        for f in rep["findings"]:
+            self.assertEqual(f["severity"], "INFO")
+            self.assertIn("valid Schema.org; no longer shown as a Google rich result", f["message"])
+            self.assertIn("harmless", f["message"])
 
 
 if __name__ == "__main__":
