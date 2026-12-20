@@ -10,6 +10,8 @@ Select the matching mode based on the user's request (default: `prospect`):
 
 | Mode | Best For | Deliverables Generated |
 | :--- | :--- | :--- |
+| **`full`** | Complete full-site audit + prioritized master plan + shareable HTML/PDF report | `preflight.json`, `site-crawl.json`, `site-crawl-summary.md`, `scorecard.json`, `evidence-log.md`, `schema-report.json`, `schema-fixes.jsonld`, `client-audit.md`, `audit-report.html` |
+| **`page`** | Deep single-URL audit (on-page, SXO, AI citability, UX/CRO, exact schema) | `preflight.json`, `scorecard.json`, `schema-report.json`, `schema-fixes.jsonld`, `page-audit.md`, `audit-report.html` |
 | **`prospect`** *(default)* | Freelancers & agencies doing pre-engagement outreach | `preflight.json`, `scorecard.json`, `evidence-log.md`, `schema-fixes.jsonld` *(if needed)*, `private-brief.md`, `client-audit.md`, `cold-email.md`, `reply-notes.md`, `call-summary.md` |
 | **`call`** | Freelance consultants on a first discovery call | `preflight.json`, `scorecard.json`, `call-summary.md` (1-page live score, coverage & top 5 fixes — no outreach/full report bloat) |
 | **`weekly`** | SEO agencies running weekly client audits + drift monitoring | `preflight.json`, `drift-report.md` (`snapshots/` updated), `scorecard.json` (with delta vs. previous), `weekly-delta.md` |
@@ -35,13 +37,17 @@ Think like a business owner, inspect like an engineer, prioritize like a strateg
 ## Execution Workflow
 
 ### Step 0: Setup, Automated Preflight & Drift Baseline
-1. Extract `WEBSITE URL`, `MODE` (`prospect` | `call` | `weekly` | `review`), optional `TARGET MARKET`, optional `VERTICAL` (`saas` | `publishing` | `ecommerce` | `local`), and `AUDIT DATE`. If `.agents/product-marketing.md` or `.claude/product-marketing.md` exists, read it first.
+1. Extract `WEBSITE URL`, `MODE` (`full` | `page` | `prospect` | `call` | `weekly` | `review`), optional `TARGET MARKET`, optional `VERTICAL` (`saas` | `publishing` | `ecommerce` | `local`), and `AUDIT DATE`. If `.agents/product-marketing.md` or `.claude/product-marketing.md` exists, read it first.
 2. Create run directory: `audits/<clean-domain>-<YYYY-MM-DD>/`.
 3. Run the SSRF-safe preflight check:
    ```bash
    python scripts/preflight_check.py "<WEBSITE_URL>" --out "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json"
    ```
-4. **Agency / Repeat-Run Drift Check** (always run in `weekly` mode; optional in others):
+4. **Full-Site Crawl (`full` mode — optional in `review`/`prospect`):** Run the polite, SSRF-safe site crawler (up to `150` pages default, configurable to `500`) to detect 4xx/5xx, broken/redirecting internal links, duplicate/missing titles/descriptions/`H1`s, thin pages, orphan sitemap URLs, crawl depth `>3`, invalid JSON-LD, and staging leaks:
+   ```bash
+   python scripts/crawl_site.py "<WEBSITE_URL>" --max-pages 150 --out "audits/<clean-domain>-<YYYY-MM-DD>/site-crawl.json" --markdown "audits/<clean-domain>-<YYYY-MM-DD>/site-crawl-summary.md"
+   ```
+5. **Agency / Repeat-Run Drift Check** (always run in `weekly` mode; optional in `full`):
    ```bash
    python scripts/drift_monitor.py "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json" --store-dir "audits/<clean-domain>/snapshots" --save --markdown "audits/<clean-domain>-<YYYY-MM-DD>/drift-report.md" --out "audits/<clean-domain>-<YYYY-MM-DD>/drift.json"
    ```
@@ -67,17 +73,23 @@ Sampling scope:
 
 Record raw verified observations in `evidence-log.md` and write browser-verified check overrides (`pass` / `warn` / `fail` / `unverified`) to `audit-checks.json`.
 
-### Step 3: Deterministic Scoring (`score_audit.py`)
-Generate the transparent Evidence-Based Audit Health Scorecard (pass `--previous` when a prior `scorecard.json` exists):
+### Step 3: Schema Validation/Generation & Deterministic Scoring
+1. **Audit & generate verified Schema.org JSON-LD** (`full`, `page`, `review`, and `prospect` when schema is missing/broken): extract rendered-DOM `<script type="application/ld+json">` blocks into a JSON list, audit them with `scripts/schema_audit.py` (flags `HowTo`/`FAQPage` deprecation/restrictions, missing Google required/recommended fields, staging/insecure URLs, and invalid syntax), and generate verified `schema-fixes.jsonld` strictly from visible page facts:
+   ```bash
+   python scripts/schema_audit.py --input "<blocks.json>" --out-report "audits/<clean-domain>-<YYYY-MM-DD>/schema-report.json"
+   python scripts/schema_audit.py --generate-from "<verified-facts.json>" --out-jsonld "audits/<clean-domain>-<YYYY-MM-DD>/schema-fixes.jsonld"
+   ```
+2. Generate the transparent Evidence-Based Audit Health Scorecard (pass `--previous` when a prior `scorecard.json` exists):
 ```bash
 python scripts/score_audit.py "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json" --checks "audits/<clean-domain>-<YYYY-MM-DD>/audit-checks.json" --out "audits/<clean-domain>-<YYYY-MM-DD>/scorecard.json" --markdown "audits/<clean-domain>-<YYYY-MM-DD>/scorecard.md"
 ```
 *(In `call` mode before browser overrides exist, you can run `score_audit.py` right after `preflight_check.py` to get an immediate live baseline score with honest coverage.)*
 
-### Step 4: Deliverable Synthesis & Automated Quality Gate
-Read `references/audit-template.md` (and `references/cold-email-spec.md` for `prospect` mode). Generate only the files required by the selected mode, then run the validator:
+### Step 4: Deliverable Synthesis, HTML Export & Automated Quality Gate
+Read `references/audit-template.md` (and `references/cold-email-spec.md` for `prospect` mode). Generate the deliverables required by the selected mode, then optionally export the single-file print-to-PDF HTML dashboard (`full`/`page`/`review`) and run the validator:
 ```bash
-python scripts/validate_deliverables.py --dir "audits/<clean-domain>-<YYYY-MM-DD>" --mode "<prospect|call|weekly|review>"
+python scripts/render_html_report.py --dir "audits/<clean-domain>-<YYYY-MM-DD>" --title "<Domain> Audit Report"
+python scripts/validate_deliverables.py --dir "audits/<clean-domain>-<YYYY-MM-DD>" --mode "<full|page|prospect|call|weekly|review>"
 ```
 Fix any reported errors (word counts, em dashes, emojis, leaked internal terms/tags, anti-myth claims, invalid JSON-LD or placeholders, bad email links/prefixes/pitch) and re-run until exit code `0`.
 

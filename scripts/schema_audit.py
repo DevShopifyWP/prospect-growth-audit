@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Zero-dependency Schema.org JSON-LD auditor & verified starter generator."""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+STAGING_HINTS = ("mybluehost.me", "wpengine.com", "kinsta.cloud", "pantheonsite.io", "staging.", "dev.", "localhost")
+
+DEPRECATED_OR_RESTRICTED = {
+    "HowTo": "Google removed HowTo rich results in September 2023 (valid Schema.org, but no Google rich result eligibility).",
+    "FAQPage": "Google restricted FAQPage rich results in August 2023 to authoritative government and healthcare websites.",
+}
+
+REQUIRED_FIELDS = {
+    "Organization": ("name", "url"),
+    "LocalBusiness": ("name", "url", "address"),
+    "Product": ("name", "image", "offers"),
+    "Offer": ("price", "priceCurrency", "availability"),
+    "Article": ("headline", "image", "datePublished", "author"),
+    "NewsArticle": ("headline", "image", "datePublished", "author"),
+    "BreadcrumbList": ("itemListElement",),
+    "SoftwareApplication": ("name", "applicationCategory"),
+}
+
+RECOMMENDED_FIELDS = {
+    "Organization": ("logo", "sameAs", "contactPoint"),
+    "LocalBusiness": ("telephone", "openingHoursSpecification", "geo"),
+    "Product": ("description", "brand", "sku"),
+    "MerchantReturnPolicy": ("applicableCountry", "returnPolicyCategory", "merchantReturnDays", "returnFees"),
+    "ShippingService": ("shippingConditions",),
+    "Article": ("dateModified", "publisher"),
+}
+
+
+def flatten_nodes(obj: object) -> list[dict]:
+    out: list[dict] = []
+    if isinstance(obj, list):
+        for item in obj:
+            out.extend(flatten_nodes(item))
+    elif isinstance(obj, dict):
+        if "@graph" in obj and isinstance(obj["@graph"], list):
+            for g in obj["@graph"]:
+                out.extend(flatten_nodes(g))
+        else:
+            out.append(obj)
+            # Also audit nested Offer/MerchantReturnPolicy/ShippingService
+            for k in ("offers", "hasMerchantReturnPolicy", "hasShippingService"):
+                if k in obj:
+                    out.extend(flatten_nodes(obj[k]))
+    return out
+
+
+def audit_jsonld_blocks(blocks: list[str]) -> dict:
+    findings: list[dict] = []
+    types_seen: list[str] = []
+    invalid_syntax = 0
+
+    for idx, raw in enumerate(blocks):
+        cleaned = re.sub(r"^\s*<script[^>]*>|</script>\s*$", "", raw.strip(), flags=re.IGNORECASE)
+        try:
+            data = json.loads(cleaned)
+        except Exception as e:
+            invalid_syntax += 1
+            findings.append({"severity": "ERROR", "type": "JSON", "block": idx, "message": f"Invalid JSON-LD syntax: {e}"})
+            continue
+
+        top_items = data if isinstance(data, list) else [data]
+        for top in top_items:
+            if isinstance(top, dict) and "schema.org" not in str(top.get("@context", "")).lower():
+                findings.append({"severity": "ERROR", "type": "Context", "block": idx, "message": "Missing `@context` referencing https://schema.org."})
+
+        low = cleaned.lower()
+        for hint in STAGING_HINTS:
+            if hint in low:
+                findings.append({"severity": "ERROR", "type": "URL", "block": idx, "message": f"Staging/local domain leak (`{hint}`) inside JSON-LD."})
+        if re.search(r'http://(?!schema\.org\b)', low):
+            findings.append({"severity": "WARNING", "type": "URL", "block": idx, "message": "Insecure `http://` URL found inside JSON-LD (prefer HTTPS)."})
+
+        for node in flatten_nodes(data):
+            nt = node.get("@type")
+            nt_list = [nt] if isinstance(nt, str) else ([str(x) for x in nt] if isinstance(nt, list) else [])
+            for t in nt_list:
+                types_seen.append(t)
+                if t in DEPRECATED_OR_RESTRICTED:
+                    findings.append({"severity": "INFO", "type": t, "block": idx, "message": DEPRECATED_OR_RESTRICTED[t]})
+                for req in REQUIRED_FIELDS.get(t, ()):
+                    val = node.get(req)
+                    if val is None or val == "" or val == []:
+                        findings.append({"severity": "ERROR", "type": t, "block": idx, "message": f"Missing required Google field `{req}` on `{t}`."})
+                for rec in RECOMMENDED_FIELDS.get(t, ()):
+                    if not node.get(rec):
+                        findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Missing recommended field `{rec}` on `{t}`."})
+                if t == "Product" and node.get("aggregateRating"):
+                    findings.append({"severity": "WARNING", "type": t, "block": idx, "message": "Verify `aggregateRating` strictly matches visible, verified reviews on the live page."})
+
+    return {
+        "blocks_analyzed": len(blocks),
+        "invalid_syntax_blocks": invalid_syntax,
+        "types_found": sorted(set(types_seen)),
+        "counts": {
+            "ERROR": sum(1 for f in findings if f["severity"] == "ERROR"),
+            "WARNING": sum(1 for f in findings if f["severity"] == "WARNING"),
+            "INFO": sum(1 for f in findings if f["severity"] == "INFO"),
+        },
+        "findings": findings,
+    }
+
+
+def generate_verified_starter(facts: dict) -> dict:
+    """Build valid JSON-LD strictly from caller-supplied verified visible page facts."""
+    graph: list[dict] = []
+    name = (facts.get("name") or "").strip()
+    url = (facts.get("url") or "").strip()
+    if name and url and url.startswith("https://"):
+        org: dict = {"@type": "Organization", "name": name, "url": url}
+        if facts.get("logo", "").startswith("https://"):
+            org["logo"] = facts["logo"]
+        same_as = [s for s in (facts.get("same_as") or []) if isinstance(s, str) and s.startswith("https://")]
+        if same_as:
+            org["sameAs"] = same_as
+        if facts.get("telephone"):
+            org["contactPoint"] = {"@type": "ContactPoint", "telephone": str(facts["telephone"]), "contactType": "customer service"}
+        if facts.get("return_days") is not None and facts.get("country"):
+            org["hasMerchantReturnPolicy"] = {
+                "@type": "MerchantReturnPolicy",
+                "applicableCountry": facts["country"],
+                "returnPolicyCategory": "https://schema.org/MerchantReturnFiniteReturnWindow",
+                "merchantReturnDays": int(facts["return_days"]),
+            }
+        graph.append(org)
+
+    if facts.get("product_name") and facts.get("price") is not None and facts.get("currency") and url:
+        prod: dict = {
+            "@type": "Product",
+            "name": facts["product_name"],
+            "offers": {
+                "@type": "Offer",
+                "url": url,
+                "priceCurrency": str(facts["currency"]),
+                "price": str(facts["price"]),
+                "availability": facts.get("availability", "https://schema.org/InStock"),
+            },
+        }
+        if facts.get("product_image", "").startswith("https://"):
+            prod["image"] = facts["product_image"]
+        if facts.get("description"):
+            prod["description"] = facts["description"]
+        if name:
+            prod["brand"] = {"@type": "Brand", "name": name}
+        graph.append(prod)
+
+    if facts.get("breadcrumbs"):
+        items = []
+        for i, crumb in enumerate(facts["breadcrumbs"], 1):
+            if crumb.get("name") and str(crumb.get("url", "")).startswith("https://"):
+                items.append({"@type": "ListItem", "position": i, "name": crumb["name"], "item": crumb["url"]})
+        if items:
+            graph.append({"@type": "BreadcrumbList", "itemListElement": items})
+
+    return {"@context": "https://schema.org", "@graph": graph}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Validate JSON-LD blocks and optionally generate verified starter schema.")
+    ap.add_argument("--input", help="JSON file containing a list of raw JSON-LD strings (or a single .jsonld file)")
+    ap.add_argument("--generate-from", help="JSON file of verified visible page facts to generate schema-fixes.jsonld")
+    ap.add_argument("--out-report", help="Optional path for schema-report.json")
+    ap.add_argument("--out-jsonld", help="Optional path for generated schema-fixes.jsonld")
+    args = ap.parse_args()
+
+    if args.generate_from:
+        facts = json.loads(Path(args.generate_from).read_text(encoding="utf-8"))
+        generated = generate_verified_starter(facts)
+        gen_text = json.dumps(generated, indent=2) + "\n"
+        if args.out_jsonld:
+            Path(args.out_jsonld).write_text(gen_text, encoding="utf-8")
+        else:
+            print(gen_text)
+        return 0
+
+    if not args.input:
+        print(json.dumps({"error": "Provide --input <file> or --generate-from <facts.json>."}))
+        return 1
+
+    raw = Path(args.input).read_text(encoding="utf-8")
+    if args.input.lower().endswith(".json"):
+        try:
+            parsed = json.loads(raw)
+            blocks = [json.dumps(x) if not isinstance(x, str) else x for x in parsed] if isinstance(parsed, list) else [raw]
+        except Exception:
+            blocks = [raw]
+    else:
+        blocks = [raw]
+
+    report = audit_jsonld_blocks(blocks)
+    payload = json.dumps(report, indent=2)
+    if args.out_report:
+        Path(args.out_report).write_text(payload + "\n", encoding="utf-8")
+    else:
+        print(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

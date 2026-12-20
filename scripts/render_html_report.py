@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Zero-dependency single-file HTML report exporter (print-to-PDF ready, XSS-safe)."""
+
+import argparse
+import html
+import json
+import re
+import sys
+from pathlib import Path
+
+
+def _md_to_safe_html(md_text: str) -> str:
+    """Minimal, XSS-safe Markdown subset converter (headings, tables, lists, code, bold, inline)."""
+    lines = md_text.splitlines()
+    out: list[str] = []
+    in_list = False
+    in_table = False
+    in_code = False
+
+    def inline_fmt(s: str) -> str:
+        s = html.escape(s)
+        s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+        s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", s)
+        return s
+
+    def close_blocks() -> None:
+        nonlocal in_list, in_table
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+        if in_table:
+            out.append("</tbody></table></div>")
+            in_table = False
+
+    for raw in lines:
+        ln = raw.rstrip()
+        if ln.strip().startswith("```"):
+            close_blocks()
+            if not in_code:
+                out.append("<pre><code>")
+                in_code = True
+            else:
+                out.append("</code></pre>")
+                in_code = False
+            continue
+        if in_code:
+            out.append(html.escape(ln))
+            continue
+        if not ln.strip():
+            close_blocks()
+            continue
+        if ln.startswith("### "):
+            close_blocks()
+            out.append(f"<h3>{inline_fmt(ln[4:])}</h3>")
+        elif ln.startswith("## "):
+            close_blocks()
+            out.append(f"<h2>{inline_fmt(ln[3:])}</h2>")
+        elif ln.startswith("# "):
+            close_blocks()
+            out.append(f"<h1>{inline_fmt(ln[2:])}</h1>")
+        elif re.match(r"^\s*\|.+\|\s*$", ln):
+            cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+            if all(re.match(r"^:?-{2,}:?$", c) for c in cells):
+                continue
+            if not in_table:
+                if in_list:
+                    out.append("</ul>")
+                    in_list = False
+                out.append('<div class="table-wrap"><table><thead><tr>' + "".join(f"<th>{inline_fmt(c)}</th>" for c in cells) + "</tr></thead><tbody>")
+                in_table = True
+            else:
+                out.append("<tr>" + "".join(f"<td>{inline_fmt(c)}</td>" for c in cells) + "</tr>")
+        elif re.match(r"^\s*[-*]\s+", ln) or re.match(r"^\s*\d+\.\s+", ln):
+            if in_table:
+                out.append("</tbody></table></div>")
+                in_table = False
+            if not in_list:
+                out.append("<ul>")
+                in_list = True
+            item = re.sub(r"^\s*([-*]|\d+\.)\s+", "", ln)
+            out.append(f"<li>{inline_fmt(item)}</li>")
+        elif ln.strip() == "---":
+            close_blocks()
+            out.append("<hr>")
+        else:
+            close_blocks()
+            out.append(f"<p>{inline_fmt(ln)}</p>")
+
+    close_blocks()
+    if in_code:
+        out.append("</code></pre>")
+    return "\n".join(out)
+
+
+def render_html_report(title: str, scorecard: dict | None, markdown_sections: list[tuple[str, str]], crawl_summary: dict | None = None) -> str:
+    safe_title = html.escape(title)
+    score_html = ""
+    if scorecard:
+        ov = scorecard.get("overall_score")
+        grade = html.escape(str(scorecard.get("grade", "N/A")))
+        cov = html.escape(str(scorecard.get("coverage", "")))
+        disc = html.escape(str(scorecard.get("rubric_disclaimer", "")))
+        pillar_cards = []
+        for p in (scorecard.get("pillars") or {}).values():
+            pv = p.get("score")
+            pval = f"{pv}/100" if pv is not None else "Unverified"
+            pillar_cards.append(
+                f'<div class="pillar"><div class="p-label">{html.escape(str(p.get("label","")))}</div>'
+                f'<div class="p-val">{html.escape(pval)} <span class="badge">{html.escape(str(p.get("grade","N/A")))}</span></div>'
+                f'<div class="p-meta">{p.get("measured_checks",0)}/{p.get("total_checks",0)} measured · {p.get("weight_pct",0)}% weight</div></div>'
+            )
+        delta_html = ""
+        if scorecard.get("delta_vs_previous") is not None:
+            d = scorecard["delta_vs_previous"]
+            delta_html = f'<span class="delta">{"+" if d >= 0 else ""}{d} vs prev</span>'
+        score_html = (
+            f'<section class="hero">'
+            f'<div class="score-box"><div class="score-num">{html.escape(str(ov if ov is not None else "N/A"))}</div>'
+            f'<div class="score-sub">Grade {grade} · {cov} {delta_html}</div></div>'
+            f'<div class="pillars">{"".join(pillar_cards)}</div>'
+            f'<p class="disclaimer">{disc}</p></section>'
+        )
+
+    crawl_html = ""
+    if crawl_summary and isinstance(crawl_summary.get("summary"), dict):
+        s = crawl_summary["summary"]
+        ic = s.get("issue_counts") or {}
+        rows = "".join(f"<tr><td>{html.escape(k.replace('_',' ').title())}</td><td><strong>{int(v)}</strong></td></tr>" for k, v in ic.items())
+        crawl_html = (
+            f'<section class="card"><h2>Full-Site Crawl Snapshot</h2>'
+            f'<p><strong>{int(s.get("pages_crawled",0))}</strong> pages crawled · <strong>{int(s.get("sitemap_urls_discovered",0))}</strong> sitemap URLs discovered</p>'
+            f'<div class="table-wrap"><table><thead><tr><th>Check</th><th>Count</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
+        )
+
+    body_sections = "".join(
+        f'<section class="card"><div class="sec-tag">{html.escape(lbl)}</div>{_md_to_safe_html(md)}</section>'
+        for lbl, md in markdown_sections
+    )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{safe_title}</title>
+<style>
+  :root {{ --bg:#f8fafc; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --accent:#0f766e; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font:15px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }}
+  .wrap {{ max-width:1040px; margin:0 auto; padding:28px 20px 60px; }}
+  header {{ display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:20px; border-bottom:2px solid var(--line); padding-bottom:14px; }}
+  header h1 {{ margin:0; font-size:1.5rem; }}
+  .print-btn {{ background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }}
+  .hero,.card {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px; margin-bottom:18px; }}
+  .score-box {{ display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; margin-bottom:16px; }}
+  .score-num {{ font-size:2.6rem; font-weight:800; color:var(--accent); }}
+  .score-sub {{ color:var(--muted); font-weight:600; }}
+  .delta {{ background:#ecfdf5; color:#065f46; padding:2px 8px; border-radius:999px; font-size:.82rem; margin-left:6px; }}
+  .pillars {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }}
+  .pillar {{ border:1px solid var(--line); border-radius:8px; padding:12px; background:#fcfdff; }}
+  .p-label {{ font-size:.82rem; color:var(--muted); font-weight:600; }}
+  .p-val {{ font-size:1.15rem; font-weight:700; margin:4px 0; }}
+  .p-meta {{ font-size:.78rem; color:var(--muted); }}
+  .badge {{ background:#e2e8f0; color:#0f172a; border-radius:6px; padding:1px 6px; font-size:.78rem; }}
+  .disclaimer {{ font-size:.82rem; color:var(--muted); margin:12px 0 0; font-style:italic; }}
+  .sec-tag {{ display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); margin-bottom:6px; }}
+  .table-wrap {{ overflow-x:auto; }}
+  table {{ width:100%; border-collapse:collapse; margin:12px 0; font-size:.9rem; }}
+  th,td {{ border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }}
+  th {{ background:#f1f5f9; }}
+  code {{ background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:.88em; }}
+  pre {{ background:#0f172a; color:#f8fafc; padding:12px; border-radius:8px; overflow-x:auto; }}
+  pre code {{ background:transparent; color:inherit; padding:0; }}
+  @media print {{ .print-btn {{ display:none; }} body {{ background:#fff; }} .hero,.card {{ break-inside:avoid; box-shadow:none; }} }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>{safe_title}</h1><button class="print-btn" onclick="window.print()">Print / Save PDF</button></header>
+  {score_html}
+  {crawl_html}
+  {body_sections}
+</div>
+</body>
+</html>
+"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Export audit deliverables to a single print-ready HTML file.")
+    ap.add_argument("--dir", required=True, help="Audit directory containing scorecard.json / audit markdown")
+    ap.add_argument("--title", default="Website Growth & SEO Audit Report")
+    ap.add_argument("--out", help="Output HTML path (default: <dir>/audit-report.html)")
+    args = ap.parse_args()
+
+    base = Path(args.dir)
+    sc_path = base / "scorecard.json"
+    scorecard = json.loads(sc_path.read_text(encoding="utf-8")) if sc_path.exists() else None
+    crawl_path = base / "site-crawl.json"
+    crawl = json.loads(crawl_path.read_text(encoding="utf-8")) if crawl_path.exists() else None
+
+    sections: list[tuple[str, str]] = []
+    for fname, label in (
+        ("client-audit.md", "Complete Audit & Prioritized Plan"),
+        ("page-audit.md", "In-Depth Single-Page Audit"),
+        ("call-summary.md", "Executive First-Call Summary"),
+        ("drift-report.md", "Weekly Change & Drift Report"),
+        ("weekly-delta.md", "Weekly Delta Summary"),
+    ):
+        fp = base / fname
+        if fp.exists():
+            sections.append((label, fp.read_text(encoding="utf-8")))
+
+    out_path = Path(args.out) if args.out else base / "audit-report.html"
+    out_path.write_text(render_html_report(args.title, scorecard, sections, crawl), encoding="utf-8")
+    print(json.dumps({"written": str(out_path), "sections": len(sections)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

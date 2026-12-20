@@ -68,6 +68,23 @@ Used in **`call`** mode (and optional handout in `prospect` mode) so a consultan
 - **Top 5 Proposal-Ready Fixes** (1 line each: what's broken, where, business impact, quick effort tag `Low` / `Med` / `High`).
 - 1-line rubric disclaimer + suggested first 30-day focus + what requires access (`GSC`, `GA4`, `CrUX`).
 
+### Complete Prioritized Master Plan Table (Required in `full` Mode)
+Add right above the 90-day roadmap:
+`| Priority | Issue | Affected URL(s) | Business / SEO Impact | Effort | Owner | Verification Check |`
+- **`P0 (Critical / Blockers)`**: Outages, `noindex`/canonical errors, broken checkout/CTAs, hidden prices, TLS failures, `Googlebot` blocks, staging leaks.
+- **`P1 (High-Impact Revenue & Indexation)`**: Duplicate/missing metas, orphan/deep pages, broken internal links, speed/caching bloat, missing/broken `Product`/`Organization`/`LocalBusiness` schema.
+- **`P2 (Growth, Content & AI Readiness)`**: Page-type mismatch, thin content upgrades, query-fan-out guides, vertical/comparison hubs, `hreflang`, internal linking, `Bingbot`/AI search alignment.
+- **`P3 (Polish & Ongoing Monitoring)`**: Minor alt/accessibility polish, `IndexNow` setup, optional reader-distribution opportunities, weekly drift monitoring.
+
+### In-Depth Single-Page Audit (`page-audit.md`, `page` Mode)
+1. **Page Snapshot & Scorecard** (`URL`, page type, target intent/query, rubric score & coverage).
+2. **Technical & Rendering Parity** (HTTP status, canonical, indexability, headers, caching, SSR vs. CSR, lab CWV).
+3. **On-Page, Content, E-E-A-T & Page-Type Mismatch** (title rewrite triggers, meta, `H1–H6` tree, word depth, internal links/anchors, image alt/sizing, freshness, SERP format comparison).
+4. **AI Search & Citability Readiness** (direct answers near section tops, specific verifiable facts, query-fan-out sub-questions covered vs. missing, crawler access — zero fake `%` scores).
+5. **Structured Data Audit & Ready-to-Paste `schema-fixes.jsonld`** (from `schema_audit.py` + Rich Results Test note).
+6. **UI/UX, WCAG 2.2 AA & CRO Deep Dive** (DOM probe results, Three Answers Test, phone-first first screen, Form CRO, Quick Wins / High-Impact / Test Ideas / Copy Alternatives).
+7. **Prioritized Page Fix Plan** (`P0` -> `P3` with effort & verification method).
+
 ### Agency Weekly Delta (`weekly-delta.md`)
 Used in **`weekly`** mode alongside `drift-report.md`:
 - Snapshot dates, **Score Delta** (`previous -> current`), counts (`CRITICAL` / `WARNING` / `INFO`).

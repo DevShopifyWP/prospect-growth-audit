@@ -33,6 +33,8 @@ Load **only** the vertical section(s) matching the audited website during `revie
 
 ## 4. Local Business Add-On *(Only When Geography-Dependent)*
 - Verify visible NAP (Name, Address, Phone — clickable `tel:`), hours, service area, and `LocalBusiness` schema match Google Business Profile and key directories.
+- **Citation Tiers (Check Public Visibility):** Tier 1 (Google Business Profile, Apple Business Connect, Bing Places) -> Tier 2 (core aggregators / major vertical platforms such as Yelp, BBB, Trustpilot, industry registries) -> Tier 3 (local chamber, niche directories). Flag conflicting NAP across any visible listing.
+- **Multi-Location / Franchise Check:** Each physical location needs a unique, non-boilerplate URL with its own address, phone, hours, embedded map/directions, local reviews/proof, and matching `LocalBusiness` schema (`hasMap`, unique `telephone`, `address`).
 - Flag conflicting past/current addresses, closed retail links, or missing city/service landing pages. Never assume a physical storefront for service-area or online-only brands.
 
 ---

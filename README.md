@@ -10,6 +10,8 @@ Works with **Google Antigravity**, **Claude Code**, **Codex**, and any agent har
 
 | Mode | Audience | What It Produces |
 | :--- | :--- | :--- |
+| **`full`** | Complete site-wide audit + prioritized master plan + HTML/PDF report | `preflight.json`, `site-crawl.json`, `site-crawl-summary.md`, `scorecard.json`, `evidence-log.md`, `schema-report.json`, `schema-fixes.jsonld`, `client-audit.md`, `audit-report.html` |
+| **`page`** | Deep single-URL audit (on-page, SXO, AI citability, UX/CRO, exact schema) | `preflight.json`, `scorecard.json`, `schema-report.json`, `schema-fixes.jsonld`, `page-audit.md`, `audit-report.html` |
 | **`prospect`** *(default)* | Freelancers & agencies running pre-engagement outreach | `preflight.json`, `scorecard.json`, `evidence-log.md`, `schema-fixes.jsonld` *(if needed)*, `private-brief.md`, `client-audit.md`, `cold-email.md`, `reply-notes.md`, `call-summary.md` |
 | **`call`** | Freelance SEO consultants on a first discovery call | `preflight.json`, `scorecard.json`, `call-summary.md` (1-page live score, coverage count & top 5 fixes) |
 | **`weekly`** | SEO agencies running weekly client audits instead of quarterly ones | `preflight.json`, `drift-report.md` (baseline diff in `snapshots/`), `scorecard.json` (delta vs. previous), `weekly-delta.md` |
@@ -63,14 +65,24 @@ $env:AUDIT_AGENCY_NAME = "My Agency,MyAgency"
 # 1. SSRF-safe preflight check
 python scripts/preflight_check.py "https://example.com" --out audits/example.com/preflight.json
 
-# 2. Weekly drift baseline & regression diff
+# 2. Full-site polite SEO crawl (up to 150 pages default)
+python scripts/crawl_site.py "https://example.com" --max-pages 150 --out audits/example.com/site-crawl.json --markdown audits/example.com/site-crawl-summary.md
+
+# 3. Validate Schema.org JSON-LD & generate verified starter markup
+python scripts/schema_audit.py --input blocks.json --out-report audits/example.com/schema-report.json
+python scripts/schema_audit.py --generate-from verified-facts.json --out-jsonld audits/example.com/schema-fixes.jsonld
+
+# 4. Weekly drift baseline & regression diff
 python scripts/drift_monitor.py audits/example.com/preflight.json --save --markdown audits/example.com/drift-report.md
 
-# 3. Deterministic Evidence-Based Audit Health Scorecard
+# 5. Deterministic Evidence-Based Audit Health Scorecard
 python scripts/score_audit.py audits/example.com/preflight.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
 
-# 4. Mode-aware deliverable & JSON-LD quality gate
-python scripts/validate_deliverables.py --dir audits/example.com --mode prospect --agency-name "My Agency"
+# 6. Export print-to-PDF single-file HTML report
+python scripts/render_html_report.py --dir audits/example.com --title "Example.com Complete Audit"
+
+# 7. Mode-aware deliverable & JSON-LD quality gate
+python scripts/validate_deliverables.py --dir audits/example.com --mode full --agency-name "My Agency"
 ```
 
 ---

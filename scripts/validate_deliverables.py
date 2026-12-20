@@ -372,7 +372,7 @@ def main() -> int:
     ap.add_argument("audit_path", nargs="?", help="Path to client-audit.md (required for prospect/review)")
     ap.add_argument("email_path", nargs="?", help="Path to cold-email.md (required for prospect mode)")
     ap.add_argument("--dir", help="Audit folder path (auto-discovers mode files inside)")
-    ap.add_argument("--mode", choices=("prospect", "call", "weekly", "review"), default="prospect")
+    ap.add_argument("--mode", choices=("prospect", "call", "weekly", "review", "full", "page"), default="prospect")
     ap.add_argument("--brief", help="Optional path to private-brief.md")
     ap.add_argument("--reply", help="Optional path to reply-notes.md")
     ap.add_argument("--call-summary", help="Optional path to call-summary.md")
@@ -398,7 +398,7 @@ def main() -> int:
     audit_path = Path(args.audit_path) if args.audit_path else base_dir / "client-audit.md"
     email_path = Path(args.email_path) if args.email_path else base_dir / "cold-email.md"
 
-    if args.mode in ("prospect", "review"):
+    if args.mode in ("prospect", "review", "full"):
         if not audit_path.exists():
             all_errors.append(f"Missing required file for mode `{args.mode}`: {audit_path}")
         else:
@@ -406,6 +406,25 @@ def main() -> int:
             all_errors.extend(ae)
             all_warnings.extend(aw)
             report["audit_stats"] = ast
+
+    if args.mode == "page":
+        page_path = base_dir / "page-audit.md"
+        if not page_path.exists():
+            all_errors.append(f"Missing required file for mode `page`: {page_path}")
+        else:
+            pe = check_common(page_path.read_text(encoding="utf-8"), "page-audit.md")
+            all_errors.extend(pe)
+            report["page_audit_stats"] = {"word_count": len(re.findall(r"\b[\w'-]+\b", page_path.read_text(encoding="utf-8")))}
+
+    crawl_path = base_dir / "site-crawl.json"
+    if args.mode == "full" and not crawl_path.exists():
+        all_errors.append(f"Missing required file for mode `full`: {crawl_path}")
+    elif crawl_path.exists():
+        try:
+            cdata = json.loads(crawl_path.read_text(encoding="utf-8"))
+            report["site_crawl_stats"] = cdata.get("summary", {})
+        except Exception as e:
+            all_errors.append(f"site-crawl.json: Invalid JSON ({e}).")
 
     if args.mode == "prospect":
         if not email_path.exists():

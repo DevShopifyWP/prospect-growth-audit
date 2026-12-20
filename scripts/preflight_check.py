@@ -25,6 +25,7 @@ USER_AGENT = (
 AI_BOTS = {
     "google_search": ["Googlebot"],
     "google_training_token": ["Google-Extended"],
+    "bing_copilot_search": ["Bingbot"],
     "apple_search": ["Applebot"],
     "apple_training_token": ["Applebot-Extended"],
     "ai_training": ["GPTBot", "ClaudeBot", "anthropic-ai", "CCBot", "Meta-ExternalAgent"],
@@ -721,6 +722,7 @@ def main() -> int:
             "llms_txt_status": llms_res.get("status"),
             "ai_catalog_json_status": ai_catalog_res.get("status"),
             "content_signal_header": headers_lower.get("content-signal"),
+            "indexnow_note": "Arbitrary IndexNow key files cannot be guessed automatically; verify IndexNow key/pings in Bing Webmaster Tools or CMS plugin settings.",
             "note": (
                 "Informational draft/optional signals only. Absence is NOT a defect, and llms.txt "
                 "is not used by Google Search, AI Overviews, or AI Mode."

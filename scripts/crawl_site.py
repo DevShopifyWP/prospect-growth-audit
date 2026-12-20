@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Zero-dependency, polite, SSRF-safe full-site SEO crawler for prospect-growth-audit."""
+
+import argparse
+import collections
+import json
+import re
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from html.parser import HTMLParser
+from pathlib import Path
+
+# Reuse SSRF & robots helpers from sibling preflight_check.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import preflight_check as pc  # noqa: E402
+
+SKIP_EXTENSIONS = (
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".avif",
+    ".pdf", ".zip", ".gz", ".tar", ".mp4", ".mp3", ".webm", ".woff", ".woff2", ".ttf",
+    ".css", ".js", ".mjs", ".xml", ".json",
+)
+UNSAFE_QUERY_HINTS = ("add-to-cart=", "remove_item=", "logout", "wp-login", "wc-ajax=")
+UTILITY_PATH_RE = re.compile(r"/(cart|checkout|my-account|privacy|terms|cookie|wp-admin|wp-login)/?", re.I)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _PageParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_title = False
+        self.in_h1 = False
+        self.in_script = False
+        self.in_style = False
+        self.in_ld_json = False
+        self.title_parts: list[str] = []
+        self.h1_parts: list[str] = []
+        self.h1_count = 0
+        self.meta_desc: str | None = None
+        self.meta_robots: str | None = None
+        self.canonical: str | None = None
+        self.hreflang_count = 0
+        self.links: list[str] = []
+        self.img_count = 0
+        self.img_missing_alt = 0
+        self.word_chunks: list[str] = []
+        self.ld_json_chunks: list[str] = []
+        self._ld_buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k.lower(): (v if v is not None else "") for k, v in attrs}
+        t = tag.lower()
+        if t == "title":
+            self.in_title = True
+        elif t == "h1":
+            self.in_h1 = True
+            self.h1_count += 1
+        elif t == "style":
+            self.in_style = True
+        elif t == "script":
+            self.in_script = True
+            if "ld+json" in a.get("type", "").lower():
+                self.in_ld_json = True
+                self._ld_buf = []
+        elif t == "meta":
+            name = a.get("name", "").lower()
+            if name == "description" and self.meta_desc is None:
+                self.meta_desc = a.get("content", "").strip()
+            elif name == "robots" and self.meta_robots is None:
+                self.meta_robots = a.get("content", "").strip()
+        elif t == "link":
+            rel = a.get("rel", "").lower().split()
+            if "canonical" in rel and self.canonical is None:
+                self.canonical = a.get("href", "").strip() or None
+            if "alternate" in rel and a.get("hreflang"):
+                self.hreflang_count += 1
+        elif t == "a":
+            href = a.get("href", "").strip()
+            if href and not href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                self.links.append(href)
+        elif t == "img":
+            self.img_count += 1
+            if not a.get("alt", "").strip():
+                self.img_missing_alt += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "title":
+            self.in_title = False
+        elif t == "h1":
+            self.in_h1 = False
+        elif t == "style":
+            self.in_style = False
+        elif t == "script":
+            self.in_script = False
+            if self.in_ld_json:
+                self.in_ld_json = False
+                chunk = "".join(self._ld_buf).strip()
+                if chunk:
+                    self.ld_json_chunks.append(chunk)
+
+    def handle_data(self, data: str) -> None:
+        if self.in_title:
+            self.title_parts.append(data)
+        elif self.in_h1 and self.h1_count == 1:
+            self.h1_parts.append(data)
+        elif self.in_ld_json:
+            self._ld_buf.append(data)
+        elif not self.in_script and not self.in_style:
+            stripped = data.strip()
+            if stripped:
+                self.word_chunks.append(stripped)
+
+
+def canonicalize_crawl_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    path = parsed.path or "/"
+    return urllib.parse.urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, "", parsed.query, ""))
+
+
+def should_crawl(url: str, base_host: str) -> bool:
+    p = urllib.parse.urlparse(url)
+    if p.scheme not in ("http", "https"):
+        return False
+    host = (p.hostname or "").lower().removeprefix("www.")
+    if host != base_host:
+        return False
+    low_path = p.path.lower()
+    if low_path.endswith(SKIP_EXTENSIONS):
+        return False
+    low_q = p.query.lower()
+    if any(h in low_q for h in UNSAFE_QUERY_HINTS):
+        return False
+    return True
+
+
+def _extract_schema_info(chunks: list[str]) -> tuple[list[str], int, list[str]]:
+    types: set[str] = set()
+    invalid_count = 0
+    staging_hits: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            t = node.get("@type")
+            if isinstance(t, str):
+                types.add(t)
+            elif isinstance(t, list):
+                types.update(str(x) for x in t)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for chunk in chunks:
+        low = chunk.lower()
+        for hint in pc.STAGING_DOMAIN_HINTS:
+            if hint in low:
+                staging_hits.add(hint)
+        try:
+            walk(json.loads(chunk))
+        except Exception:
+            invalid_count += 1
+    return sorted(types), invalid_count, sorted(staging_hits)
+
+
+def fetch_page_single(url: str, timeout: int = 10, max_bytes: int = 250_000) -> dict:
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=ctx))
+    curr = url
+    hops = 0
+    for _ in range(5):
+        safe, reason = pc.is_safe_public_url(curr)
+        if not safe:
+            return {"url": url, "final_url": curr, "status": None, "redirect_hops": hops, "error": f"unsafe_url:{reason}", "html": "", "content_type": "", "x_robots_tag": None}
+        req = urllib.request.Request(curr, headers={"User-Agent": pc.USER_AGENT})
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                xr = resp.headers.get("X-Robots-Tag")
+                body = resp.read(max_bytes).decode("utf-8", errors="replace") if "html" in ctype.lower() or not ctype else ""
+                return {"url": url, "final_url": curr, "status": resp.getcode(), "redirect_hops": hops, "content_type": ctype, "x_robots_tag": xr, "html": body}
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location") if e.headers else None
+            if e.code in (301, 302, 303, 307, 308) and loc:
+                curr = urllib.parse.urljoin(curr, loc)
+                hops += 1
+                continue
+            return {"url": url, "final_url": curr, "status": e.code, "redirect_hops": hops, "content_type": e.headers.get("Content-Type", "") if e.headers else "", "x_robots_tag": e.headers.get("X-Robots-Tag") if e.headers else None, "html": ""}
+        except Exception as e:
+            return {"url": url, "final_url": curr, "status": None, "redirect_hops": hops, "error": str(e), "html": "", "content_type": "", "x_robots_tag": None}
+    return {"url": url, "final_url": curr, "status": None, "redirect_hops": hops, "error": "max_redirects", "html": "", "content_type": "", "x_robots_tag": None}
+
+
+def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
+    html = fetched.get("html", "")
+    record = {
+        "url": url,
+        "final_url": fetched.get("final_url", url),
+        "status": fetched.get("status"),
+        "redirect_hops": fetched.get("redirect_hops", 0),
+        "x_robots_tag": fetched.get("x_robots_tag"),
+        "error": fetched.get("error"),
+        "title": None,
+        "title_length": 0,
+        "meta_description": None,
+        "meta_description_length": 0,
+        "meta_robots": None,
+        "canonical": None,
+        "hreflang_count": 0,
+        "h1_count": 0,
+        "h1_first": None,
+        "word_count": 0,
+        "img_count": 0,
+        "img_missing_alt": 0,
+        "schema_types": [],
+        "schema_invalid_blocks": 0,
+        "schema_staging_hints": [],
+        "outlinks": [],
+    }
+    if not html:
+        return record
+    p = _PageParser()
+    try:
+        p.feed(html)
+    except Exception:
+        pass
+
+    title = " ".join("".join(p.title_parts).split()) or None
+    h1_first = " ".join("".join(p.h1_parts).split()) or None
+    schema_types, invalid_blocks, staging_hits = _extract_schema_info(p.ld_json_chunks)
+    words = len(re.findall(r"\b[\w'-]+\b", " ".join(p.word_chunks)))
+
+    outlinks: list[str] = []
+    seen_out: set[str] = set()
+    for raw_link in p.links:
+        abs_url = canonicalize_crawl_url(urllib.parse.urljoin(fetched.get("final_url", url), raw_link))
+        if should_crawl(abs_url, base_host) and abs_url not in seen_out:
+            seen_out.add(abs_url)
+            outlinks.append(abs_url)
+
+    record.update({
+        "title": title,
+        "title_length": len(title) if title else 0,
+        "meta_description": p.meta_desc,
+        "meta_description_length": len(p.meta_desc) if p.meta_desc else 0,
+        "meta_robots": p.meta_robots,
+        "canonical": p.canonical,
+        "hreflang_count": p.hreflang_count,
+        "h1_count": p.h1_count,
+        "h1_first": h1_first,
+        "word_count": words,
+        "img_count": p.img_count,
+        "img_missing_alt": p.img_missing_alt,
+        "schema_types": schema_types,
+        "schema_invalid_blocks": invalid_blocks,
+        "schema_staging_hints": staging_hits,
+        "outlinks": outlinks,
+    })
+    return record
+
+
+def build_site_report(pages: list[dict], sitemap_urls: set[str], start_url: str, max_pages: int, hit_cap: bool) -> dict:
+    by_url = {pg["url"]: pg for pg in pages}
+    inlink_counts: dict[str, int] = collections.Counter()
+    broken_links: list[dict] = []
+    redirecting_links: list[dict] = []
+
+    for pg in pages:
+        for tgt in pg.get("outlinks", []):
+            inlink_counts[tgt] += 1
+            tpg = by_url.get(tgt)
+            if tpg:
+                st = tpg.get("status")
+                if isinstance(st, int) and st >= 400:
+                    broken_links.append({"from": pg["url"], "to": tgt, "status": st})
+                elif tpg.get("redirect_hops", 0) > 0:
+                    redirecting_links.append({"from": pg["url"], "to": tgt, "final_url": tpg["final_url"], "hops": tpg["redirect_hops"]})
+
+    titles: dict[str, list[str]] = collections.defaultdict(list)
+    descs: dict[str, list[str]] = collections.defaultdict(list)
+    missing_title, missing_desc, missing_h1, multi_h1 = [], [], [], []
+    thin_pages, noindex_pages, non_self_canonical, deep_pages = [], [], [], []
+    invalid_schema_pages, staging_schema_pages, missing_alt_pages = [], [], []
+    error_pages = []
+
+    for pg in pages:
+        u = pg["url"]
+        st = pg.get("status")
+        if st is None or (isinstance(st, int) and st >= 400):
+            error_pages.append({"url": u, "status": st, "error": pg.get("error")})
+            continue
+        if pg.get("title"):
+            titles[pg["title"].strip().lower()].append(u)
+        else:
+            missing_title.append(u)
+        if pg.get("meta_description"):
+            descs[pg["meta_description"].strip().lower()].append(u)
+        else:
+            missing_desc.append(u)
+        if pg["h1_count"] == 0:
+            missing_h1.append(u)
+        elif pg["h1_count"] > 1:
+            multi_h1.append({"url": u, "h1_count": pg["h1_count"]})
+        if pg["word_count"] < 200 and not UTILITY_PATH_RE.search(urllib.parse.urlparse(u).path):
+            thin_pages.append({"url": u, "word_count": pg["word_count"]})
+        if "noindex" in str(pg.get("meta_robots") or "").lower() or "noindex" in str(pg.get("x_robots_tag") or "").lower():
+            noindex_pages.append(u)
+        can = pg.get("canonical")
+        if can and can.rstrip("/") != pg.get("final_url", u).rstrip("/"):
+            non_self_canonical.append({"url": u, "canonical": can})
+        if (pg.get("depth") or 0) > 3:
+            deep_pages.append({"url": u, "depth": pg["depth"]})
+        if pg.get("schema_invalid_blocks", 0) > 0:
+            invalid_schema_pages.append(u)
+        if pg.get("schema_staging_hints"):
+            staging_schema_pages.append({"url": u, "hints": pg["schema_staging_hints"]})
+        if pg.get("img_missing_alt", 0) > 0:
+            missing_alt_pages.append({"url": u, "missing": pg["img_missing_alt"], "total": pg["img_count"]})
+
+    dup_titles = [{"title": k, "urls": v} for k, v in titles.items() if len(v) > 1]
+    dup_descs = [{"description": k[:100], "urls": v} for k, v in descs.items() if len(v) > 1]
+    orphan_sitemap = sorted(u for u in sitemap_urls if inlink_counts.get(u, 0) == 0 and u.rstrip("/") != start_url.rstrip("/"))
+
+    issues = {
+        "error_pages_4xx_5xx": error_pages,
+        "broken_internal_links": broken_links[:100],
+        "redirecting_internal_links": redirecting_links[:100],
+        "missing_titles": missing_title,
+        "duplicate_titles": dup_titles,
+        "missing_meta_descriptions": missing_desc,
+        "duplicate_meta_descriptions": dup_descs,
+        "missing_h1": missing_h1,
+        "multiple_h1": multi_h1,
+        "thin_pages_under_200_words": thin_pages,
+        "noindex_pages": noindex_pages,
+        "non_self_canonicals": non_self_canonical,
+        "orphan_sitemap_urls": orphan_sitemap[:100],
+        "deep_pages_over_3_clicks": deep_pages,
+        "invalid_json_ld_pages": invalid_schema_pages,
+        "staging_schema_pages": staging_schema_pages,
+        "pages_with_missing_img_alt": missing_alt_pages,
+    }
+
+    summary = {
+        "start_url": start_url,
+        "pages_crawled": len(pages),
+        "sitemap_urls_discovered": len(sitemap_urls),
+        "max_pages_cap": max_pages,
+        "crawl_hit_cap": hit_cap,
+        "issue_counts": {k: len(v) for k, v in issues.items()},
+    }
+    return {"summary": summary, "issues": issues, "pages": pages}
+
+
+def render_markdown(report: dict) -> str:
+    s = report["summary"]
+    ic = s["issue_counts"]
+    lines = [
+        f"# Full-Site Crawl Summary: {s['start_url']}",
+        "",
+        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, cap reached: `{s['crawl_hit_cap']}`)",
+        f"- **Sitemap URLs Discovered:** `{s['sitemap_urls_discovered']}`",
+        "",
+        "| Check | Count |",
+        "| :--- | :--- |",
+    ]
+    labels = [
+        ("error_pages_4xx_5xx", "4xx / 5xx / Error pages"),
+        ("broken_internal_links", "Broken internal links"),
+        ("redirecting_internal_links", "Redirecting internal links"),
+        ("missing_titles", "Missing `<title>`"),
+        ("duplicate_titles", "Duplicate `<title>` groups"),
+        ("missing_meta_descriptions", "Missing meta descriptions"),
+        ("duplicate_meta_descriptions", "Duplicate meta description groups"),
+        ("missing_h1", "Missing `<h1>`"),
+        ("multiple_h1", "Multiple `<h1>` tags"),
+        ("thin_pages_under_200_words", "Thin pages (`<200` words)"),
+        ("noindex_pages", "`noindex` pages"),
+        ("non_self_canonicals", "Non-self canonicals"),
+        ("orphan_sitemap_urls", "Orphan sitemap URLs (0 inlinks found)"),
+        ("deep_pages_over_3_clicks", "Pages `>3` clicks from home"),
+        ("invalid_json_ld_pages", "Invalid JSON-LD blocks"),
+        ("staging_schema_pages", "Staging domain in JSON-LD"),
+        ("pages_with_missing_img_alt", "Pages with missing image `alt`"),
+    ]
+    for key, label in labels:
+        lines.append(f"| {label} | `{ic.get(key, 0)}` |")
+    lines.append("")
+    lines.append("*Note: Static HTML crawl cannot detect client-side JS-injected JSON-LD; verify flagged schema pages in a rendered browser or Google Rich Results Test.*")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: float = 0.15, seed_urls: list[str] | None = None, respect_sitemap: bool = True) -> dict:
+    start_url = canonicalize_crawl_url(pc.normalize_url(start_url))
+    base_host = (urllib.parse.urlparse(start_url).hostname or "").lower().removeprefix("www.")
+    workers = max(1, min(workers, 8))
+
+    sitemap_urls: set[str] = set()
+    if respect_sitemap:
+        origin = f"{urllib.parse.urlparse(start_url).scheme}://{urllib.parse.urlparse(start_url).netloc}"
+        sm = pc.inspect_sitemaps(f"{origin}/sitemap_index.xml")
+        if sm.get("root_status") != 200:
+            sm = pc.inspect_sitemaps(f"{origin}/sitemap.xml")
+        if sm.get("root_status") == 200:
+            for u in sm.get("sample_urls", []):
+                cu = canonicalize_crawl_url(u)
+                if should_crawl(cu, base_host):
+                    sitemap_urls.add(cu)
+
+    queue: collections.deque[tuple[str, int]] = collections.deque()
+    queued: set[str] = set()
+
+    def enqueue(u: str, depth: int) -> None:
+        cu = canonicalize_crawl_url(u)
+        if cu not in queued and should_crawl(cu, base_host):
+            queued.add(cu)
+            queue.append((cu, depth))
+
+    enqueue(start_url, 0)
+    for u in (seed_urls or []):
+        enqueue(u, 1)
+    for u in sorted(sitemap_urls):
+        enqueue(u, 1)
+
+    pages: list[dict] = []
+    lock = threading.Lock()
+    last_req = [0.0]
+
+    def worker_fetch(url: str, depth: int) -> dict:
+        if delay > 0:
+            with lock:
+                wait = delay - (time.monotonic() - last_req[0])
+                if wait > 0:
+                    time.sleep(wait)
+                last_req[0] = time.monotonic()
+        fetched = fetch_page_single(url)
+        rec = analyze_page(url, fetched, base_host)
+        rec["depth"] = depth
+        return rec
+
+    hit_cap = False
+    while queue and len(pages) < max_pages:
+        batch_size = min(workers, max_pages - len(pages), len(queue))
+        batch = [queue.popleft() for _ in range(batch_size)]
+        with ThreadPoolExecutor(max_workers=batch_size) as ex:
+            futures = [ex.submit(worker_fetch, u, d) for u, d in batch]
+            for fut in as_completed(futures):
+                rec = fut.result()
+                pages.append(rec)
+                for out_u in rec.get("outlinks", []):
+                    enqueue(out_u, rec["depth"] + 1)
+
+    if queue and len(pages) >= max_pages:
+        hit_cap = True
+
+    return build_site_report(pages, sitemap_urls, start_url, max_pages, hit_cap)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Bounded, polite, SSRF-safe full-site SEO crawler.")
+    ap.add_argument("url", help="Start URL (homepage)")
+    ap.add_argument("--max-pages", type=int, default=150, help="Maximum pages to crawl (default: 150)")
+    ap.add_argument("--workers", type=int, default=4, help="Concurrent workers 1-8 (default: 4)")
+    ap.add_argument("--delay", type=float, default=0.15, help="Minimum delay between requests in seconds")
+    ap.add_argument("--no-sitemap", action="store_true", help="Skip automatic sitemap seeding")
+    ap.add_argument("--out", help="Write JSON report to path instead of stdout")
+    ap.add_argument("--markdown", help="Optional path to write Markdown crawl summary")
+    args = ap.parse_args()
+
+    report = crawl_site(
+        args.url,
+        max_pages=max(1, min(args.max_pages, 500)),
+        workers=args.workers,
+        delay=max(0.0, args.delay),
+        respect_sitemap=not args.no_sitemap,
+    )
+    if args.markdown:
+        Path(args.markdown).write_text(render_markdown(report), encoding="utf-8")
+    payload = json.dumps(report, indent=2)
+    if args.out:
+        Path(args.out).write_text(payload + "\n", encoding="utf-8")
+    else:
+        print(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

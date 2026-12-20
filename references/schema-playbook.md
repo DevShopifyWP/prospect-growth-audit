@@ -8,7 +8,10 @@ Use this playbook whenever core structured data is missing, broken, or drifted f
 3. **Zero Fabrication:** NEVER invent `aggregateRating`, `reviewCount`, `sku`, `gtin`, `openingHours`, prices, return windows, or street addresses. Omit unverified optional properties and list them in `client-audit.md` as *"Add after confirming..."*.
 4. **No Staging URLs & No `http://`:** Always use canonical HTTPS production asset URLs (never `mybluehost`, `wpengine`, or `http://` images).
 5. **No Placeholders in Final JSON-LD:** `validate_deliverables.py` rejects `TODO`, `TBD`, `REPLACE_ME`, and `example.com`. If a required field is unknown, ask or omit that schema block and note it in the report instead.
-6. **Validation:** Run `validate_deliverables.py` (checks JSON syntax, `@context`, `@type`/`@graph`, placeholders) and always advise confirming final deployment in Google's **Rich Results Test** (`https://search.google.com/test/rich-results`).
+6. **Google Rich Result Eligibility Updates:**
+   - **`HowTo`:** Removed by Google in **September 2023** (no rich results; do not pitch as a quick win).
+   - **`FAQPage`:** Restricted by Google in **August 2023** to authoritative government and healthcare websites.
+7. **Validation:** Run `scripts/schema_audit.py` (`--input` to audit rendered blocks, `--generate-from` to emit verified starter JSON-LD) and `validate_deliverables.py`, and always advise confirming final deployment in Google's **Rich Results Test** (`https://search.google.com/test/rich-results`).
 
 ---
 
