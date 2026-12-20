@@ -54,10 +54,33 @@ $env:AUDIT_AGENCY_NAME = "My Agency,MyAgency"
 
 ## Usage Prompts
 
-- **Freelancer first call:** `Use prospect-growth-audit in call mode on https://example.com`
-- **Agency weekly audit + drift check:** `Use prospect-growth-audit in weekly mode on https://example.com`
-- **In-house review:** `Use prospect-growth-audit in review mode on https://example.com (vertical: saas)`
-- **Prospect outreach:** `Use prospect-growth-audit on https://example.com targeting Denver, CO. Contact is Sarah.`
+Copy and paste any prompt below into Google Antigravity, Claude Code, or Codex:
+
+### Core Modes
+- **Complete full-site audit + prioritized `P0–P3` plan + HTML/PDF report (`full`):**  
+  `Use prospect-growth-audit in full mode on https://example.com`
+- **One page, in depth + verified JSON-LD (`page`):**  
+  `Use prospect-growth-audit in page mode on https://example.com/pricing`
+- **Freelancer first call + live score (`call`):**  
+  `Use prospect-growth-audit in call mode on https://example.com`
+- **Agency weekly audit + change monitoring (`weekly`):**  
+  `Use prospect-growth-audit in weekly mode on https://example.com`
+- **In-house pre-review (`review` — SaaS, publishing, e-commerce):**  
+  `Use prospect-growth-audit in review mode on https://example.com (vertical: saas)`
+- **Full prospect audit + cold email + reply notes (`prospect`):**  
+  `Use prospect-growth-audit on https://example.com targeting Denver, CO. Contact is Sarah.`
+
+### Focused & Combined Prompts
+- **E-commerce store + Merchant policy & checkout check:**  
+  `Use prospect-growth-audit in full mode on https://store.com (vertical: ecommerce, max 250 pages) and generate verified Product and Organization JSON-LD.`
+- **Publishing / blog site + AI search & E-E-A-T check:**  
+  `Use prospect-growth-audit in review mode on https://blog.com (vertical: publishing) with Bingbot/AI crawler checks and Article schema fixes.`
+- **Multi-location local business:**  
+  `Use prospect-growth-audit in full mode on https://localbiz.com (vertical: local) checking NAP consistency, citation tiers, and LocalBusiness schema.`
+- **Structured data audit & JSON-LD fix kit only:**  
+  `Use prospect-growth-audit to audit rendered JSON-LD on https://example.com/product-page and generate verified schema-fixes.jsonld.`
+- **Re-export print-to-PDF HTML report from an existing audit:**  
+  `Run render_html_report.py on audits/example.com-YYYY-MM-DD to generate a print-ready audit-report.html.`
 
 ### Direct CLI Usage (Zero Dependencies)
 
