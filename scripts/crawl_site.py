@@ -24,7 +24,34 @@ SKIP_EXTENSIONS = (
     ".css", ".js", ".mjs", ".xml", ".json",
 )
 BOILERPLATE_TAGS = {"nav", "header", "footer", "aside", "noscript", "svg"}
-UNSAFE_QUERY_HINTS = ("add-to-cart=", "remove_item=", "logout", "wp-login", "wc-ajax=")
+UNSAFE_QUERY_HINTS = (
+    "add-to-cart=",
+    "remove_item=",
+    "logout",
+    "wp-login",
+    "wc-ajax=",
+    "sort_by=",
+    "filter.",
+    "variant=",
+    "sessionid",
+    "phpsessid",
+    "sid=",
+)
+TRACKING_QUERY_PARAMS = frozenset({
+    "gclid",
+    "fbclid",
+    "msclkid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "mc_cid",
+    "mc_eid",
+    "srsltid",
+    "_ga",
+    "_gl",
+})
+MAX_QUERY_VARIANTS_PER_PATH = 3
+_UNRESERVED_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 UTILITY_PATH_RE = re.compile(r"/(cart|checkout|my-account|privacy|terms|cookie|wp-admin|wp-login)/?", re.I)
 
 
@@ -129,10 +156,47 @@ class _PageParser(HTMLParser):
                     self.word_chunks.append(stripped)
 
 
+def _normalize_percent_encoding(segment: str) -> str:
+    """Uppercase hex escapes and decode escapes of RFC 3986 unreserved characters."""
+    def _repl(m: re.Match[str]) -> str:
+        hex_part = m.group(1)
+        ch = chr(int(hex_part, 16))
+        if ch in _UNRESERVED_CHARS:
+            return ch
+        return f"%{hex_part.upper()}"
+
+    return re.sub(r"%([0-9A-Fa-f]{2})", _repl, segment)
+
+
+def _is_tracking_param(key: str) -> bool:
+    low = key.lower()
+    return low.startswith("utm_") or low in TRACKING_QUERY_PARAMS
+
+
 def canonicalize_crawl_url(url: str) -> str:
     parsed = urllib.parse.urlparse(url)
-    path = parsed.path or "/"
-    return urllib.parse.urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, "", parsed.query, ""))
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if ":" in host:
+        netloc_host = f"[{host}]"
+    else:
+        netloc_host = host
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    default_port = 80 if scheme == "http" else (443 if scheme == "https" else None)
+    netloc = f"{netloc_host}:{port}" if (port is not None and port != default_port) else netloc_host
+
+    path = _normalize_percent_encoding(parsed.path or "/")
+    query_pairs = [
+        (_normalize_percent_encoding(k), _normalize_percent_encoding(v))
+        for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if not _is_tracking_param(k)
+    ]
+    query_pairs.sort()
+    query = urllib.parse.urlencode(query_pairs, doseq=True)
+    return urllib.parse.urlunparse((scheme, netloc, path, "", query, ""))
 
 
 def should_crawl(url: str, base_host: str) -> bool:
@@ -327,6 +391,7 @@ def build_site_report(
     effective_delay: float = 0.0,
     user_agent_used: str = "",
     robots_status: int | None = None,
+    skipped_query_variants: int = 0,
 ) -> dict:
     by_url = {pg["url"]: pg for pg in pages}
     inlink_counts: dict[str, int] = collections.Counter()
@@ -470,6 +535,7 @@ def build_site_report(
         "sitemap_urls_discovered": sm_total,
         "coverage_disclosure": coverage_disclosure,
         "skipped_by_robots": skipped_by_robots,
+        "skipped_query_variants": skipped_query_variants,
         "max_pages_cap": max_pages,
         "crawl_hit_cap": hit_cap,
         "stop_reason": stop_reason,
@@ -489,7 +555,7 @@ def render_markdown(report: dict) -> str:
         "",
         f"> **Coverage:** {s.get('coverage_disclosure', '')}",
         "",
-        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, stop reason: `{s.get('stop_reason', 'completed')}`, `robots.txt` status: `{s.get('robots_status')}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`)",
+        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, stop reason: `{s.get('stop_reason', 'completed')}`, `robots.txt` status: `{s.get('robots_status')}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`, skipped query variants: `{s.get('skipped_query_variants', 0)}`)",
         f"- **User-Agent Used:** `{s.get('user_agent_used', pc.DEFAULT_USER_AGENT)}` (effective delay: `{s.get('effective_delay_sec', 0)}s`)",
         "",
         "| Check | Count |",
@@ -593,6 +659,8 @@ def crawl_site(
     queue: collections.deque[tuple[str, int]] = collections.deque()
     queued: set[str] = set()
     skipped_by_robots = 0
+    skipped_query_variants = 0
+    seen_queries_per_path: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     robots_blocked_sitemap: list[str] = []
 
     def is_allowed_by_robots(u: str) -> bool:
@@ -603,10 +671,19 @@ def crawl_site(
         return pc.robots_match_allows(robots_groups, pc.BOT_PRODUCT_TOKEN, target_path)
 
     def enqueue(u: str, depth: int, from_sitemap: bool = False) -> None:
-        nonlocal skipped_by_robots
+        nonlocal skipped_by_robots, skipped_query_variants
         cu = canonicalize_crawl_url(u)
         if cu in queued or not should_crawl(cu, base_host):
             return
+        cp = urllib.parse.urlparse(cu)
+        if cp.query:
+            pkey = ((cp.hostname or "").lower(), cp.path or "/")
+            bucket = seen_queries_per_path[pkey]
+            if cp.query not in bucket and len(bucket) >= MAX_QUERY_VARIANTS_PER_PATH:
+                skipped_query_variants += 1
+                queued.add(cu)
+                return
+            bucket.add(cp.query)
         if not is_allowed_by_robots(cu):
             skipped_by_robots += 1
             if from_sitemap:
@@ -675,6 +752,7 @@ def crawl_site(
         effective_delay=effective_delay,
         user_agent_used=ua,
         robots_status=robots_status,
+        skipped_query_variants=skipped_query_variants,
     )
 
 
