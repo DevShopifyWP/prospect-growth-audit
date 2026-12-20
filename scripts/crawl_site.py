@@ -3,7 +3,10 @@
 
 import argparse
 import collections
+import datetime
+import email.utils
 import json
+import math
 import random
 import re
 import sys
@@ -51,6 +54,7 @@ TRACKING_QUERY_PARAMS = frozenset({
     "_gl",
 })
 MAX_QUERY_VARIANTS_PER_PATH = 3
+MAX_ROBOTS_CRAWL_DELAY_SEC = 10.0
 _UNRESERVED_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 UTILITY_PATH_RE = re.compile(r"/(cart|checkout|my-account|privacy|terms|cookie|wp-admin|wp-login)/?", re.I)
 
@@ -245,14 +249,30 @@ def _extract_schema_info(chunks: list[str]) -> tuple[list[str], int, list[str]]:
     return sorted(types), invalid_count, sorted(staging_hits)
 
 
-def _parse_retry_after(val: str | None) -> float | None:
+def _parse_retry_after(val: str | None, now: datetime.datetime | None = None) -> float | None:
     if not val:
         return None
-    try:
-        secs = float(val.strip())
-        return max(0.0, min(secs, 30.0))
-    except ValueError:
+    raw = val.strip()
+    if not raw:
         return None
+    try:
+        secs = float(raw)
+    except ValueError:
+        try:
+            dt = email.utils.parsedate_to_datetime(raw)
+        except Exception:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        now_utc = (
+            (now.astimezone(datetime.timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=datetime.timezone.utc))
+            if now is not None
+            else datetime.datetime.now(datetime.timezone.utc)
+        )
+        secs = (dt - now_utc).total_seconds()
+    if not math.isfinite(secs):
+        return None
+    return max(0.0, min(secs, 30.0))
 
 
 def fetch_page_single(
@@ -395,6 +415,8 @@ def build_site_report(
     sitemap_truncated: bool = False,
     sitemap_child_sitemaps_declared: int = 0,
     sitemap_child_sitemaps_read: int = 0,
+    robots_crawl_delay_requested: float | None = None,
+    crawl_delay_capped: bool = False,
 ) -> dict:
     by_url = {pg["url"]: pg for pg in pages}
     inlink_counts: dict[str, int] = collections.Counter()
@@ -554,6 +576,8 @@ def build_site_report(
         "crawl_hit_cap": hit_cap,
         "stop_reason": stop_reason,
         "robots_status": robots_status,
+        "robots_crawl_delay_requested": robots_crawl_delay_requested,
+        "crawl_delay_capped": bool(crawl_delay_capped),
         "effective_delay_sec": effective_delay,
         "user_agent_used": user_agent_used or pc.DEFAULT_USER_AGENT,
         "issue_counts": {k: len(v) for k, v in issues.items()},  # type: ignore[arg-type]
@@ -564,13 +588,18 @@ def build_site_report(
 def render_markdown(report: dict) -> str:
     s = report["summary"]
     ic = s["issue_counts"]
+    delay_note = f"effective delay: `{s.get('effective_delay_sec', 0)}s`"
+    if s.get("crawl_delay_capped"):
+        delay_note += (
+            f" — capped from `robots.txt` `Crawl-delay: {s.get('robots_crawl_delay_requested')}s`"
+        )
     lines = [
         f"# Full-Site Crawl Summary: {s['start_url']}",
         "",
         f"> **Coverage:** {s.get('coverage_disclosure', '')}",
         "",
         f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, stop reason: `{s.get('stop_reason', 'completed')}`, `robots.txt` status: `{s.get('robots_status')}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`, skipped query variants: `{s.get('skipped_query_variants', 0)}`)",
-        f"- **User-Agent Used:** `{s.get('user_agent_used', pc.DEFAULT_USER_AGENT)}` (effective delay: `{s.get('effective_delay_sec', 0)}s`)",
+        f"- **User-Agent Used:** `{s.get('user_agent_used', pc.DEFAULT_USER_AGENT)}` ({delay_note})",
         "",
         "| Check | Count |",
         "| :--- | :--- |",
@@ -656,7 +685,17 @@ def crawl_site(
         declared_sitemaps = rb_parsed.get("sitemaps_declared") or []
         robots_delay = pc.get_robots_crawl_delay(robots_groups, pc.BOT_PRODUCT_TOKEN)
 
-    effective_delay = max(delay, min(robots_delay, 10.0)) if (respect_robots and robots_delay is not None) else delay
+    robots_crawl_delay_requested = (
+        float(robots_delay) if (respect_robots and robots_delay is not None) else None
+    )
+    crawl_delay_capped = bool(
+        robots_crawl_delay_requested is not None and robots_crawl_delay_requested > MAX_ROBOTS_CRAWL_DELAY_SEC
+    )
+    effective_delay = (
+        max(delay, min(robots_delay, MAX_ROBOTS_CRAWL_DELAY_SEC))
+        if (respect_robots and robots_delay is not None)
+        else delay
+    )
 
     max_sitemap_urls = max(100, min(int(max_sitemap_urls), 5000))
     sitemap_urls: set[str] = set()
@@ -779,6 +818,8 @@ def crawl_site(
         sitemap_truncated=sitemap_truncated,
         sitemap_child_sitemaps_declared=sitemap_child_declared,
         sitemap_child_sitemaps_read=sitemap_child_read,
+        robots_crawl_delay_requested=robots_crawl_delay_requested,
+        crawl_delay_capped=crawl_delay_capped,
     )
 
 

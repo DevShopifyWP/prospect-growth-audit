@@ -274,5 +274,56 @@ class TestSitemapTruncationT3(unittest.TestCase):
         self.assertIn("25 of 30 child sitemaps read", s["coverage_disclosure"])
 
 
+class TestRetryAfterAndCrawlDelayT4(unittest.TestCase):
+    def test_parse_retry_after_http_date_and_edge_cases(self):
+        import datetime
+        import email.utils
+
+        now = datetime.datetime(2026, 12, 20, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        future_hdr = email.utils.format_datetime(now + datetime.timedelta(seconds=5), usegmt=True)
+        past_hdr = email.utils.format_datetime(now - datetime.timedelta(seconds=10), usegmt=True)
+        far_future_hdr = email.utils.format_datetime(now + datetime.timedelta(seconds=120), usegmt=True)
+
+        self.assertAlmostEqual(cs._parse_retry_after(future_hdr, now=now), 5.0, places=3)
+        self.assertEqual(cs._parse_retry_after(past_hdr, now=now), 0.0)
+        self.assertEqual(cs._parse_retry_after(far_future_hdr, now=now), 30.0)
+        self.assertIsNone(cs._parse_retry_after("nan", now=now))
+        self.assertIsNone(cs._parse_retry_after("inf", now=now))
+        self.assertIsNone(cs._parse_retry_after("-inf", now=now))
+        self.assertIsNone(cs._parse_retry_after("garbage", now=now))
+        self.assertEqual(cs._parse_retry_after("7", now=now), 7.0)
+        self.assertEqual(cs._parse_retry_after("999", now=now), 30.0)
+        self.assertEqual(cs._parse_retry_after("-3", now=now), 0.0)
+
+    def test_crawl_delay_99999_capped_and_visible_in_summary(self):
+        def fake_fetch_text(url, max_bytes=250_000, user_agent=None):
+            if url.endswith("/robots.txt"):
+                return {"status": 200, "content": "User-agent: *\nCrawl-delay: 99999\nAllow: /\n"}
+            return {"status": 404, "content": ""}
+
+        with (
+            mock.patch.object(pc, "fetch_text", side_effect=fake_fetch_text),
+            mock.patch.object(
+                cs,
+                "fetch_page_single",
+                return_value={"status": 200, "final_url": "https://example.com/", "html": "<title>OK</title><h1>OK</h1>"},
+            ),
+            mock.patch("time.sleep"),
+        ):
+            rep = cs.crawl_site("https://example.com/", max_pages=1, workers=1, delay=0.15, respect_sitemap=False)
+
+        s = rep["summary"]
+        self.assertTrue(s["crawl_delay_capped"])
+        self.assertEqual(s["robots_crawl_delay_requested"], 99999.0)
+        self.assertEqual(s["effective_delay_sec"], 10.0)
+        md = cs.render_markdown(rep)
+        self.assertIn("capped from", md)
+        self.assertIn("99999.0", md)
+
+    def test_negative_crawl_delay_parsed_as_absent(self):
+        parsed = pc.parse_robots("User-agent: *\nCrawl-delay: -5\nAllow: /\n")
+        self.assertIsNone(parsed["crawl_delay"])
+
+
 if __name__ == "__main__":
     unittest.main()
