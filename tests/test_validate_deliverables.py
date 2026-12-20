@@ -10,7 +10,6 @@ sys.path.insert(0, str(SCRIPTS))
 
 import validate_deliverables as vd  # noqa: E402
 
-
 GOOD_EMAIL = (
     "Subject: Links on your pricing page\n\n"
     "Hi Jordan,\n\n"

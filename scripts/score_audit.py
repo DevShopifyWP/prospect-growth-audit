@@ -298,6 +298,28 @@ def apply_schema_report_checks(checks: list[dict], schema_report: dict) -> list[
     return checks
 
 
+def apply_psi_checks(checks: list[dict], psi: dict) -> list[dict]:
+    """Add real-user (CrUX) field Core Web Vitals from psi_check.py output. Lab checks stay as they are."""
+    if psi.get("status") != "ok" or not psi.get("field_data_available"):
+        return checks
+    category_to_status = {"FAST": "pass", "AVERAGE": "warn", "SLOW": "fail"}
+    scope = "origin-level" if psi.get("origin_fallback") else "page-level"
+    metrics = psi.get("crux_field_metrics") or {}
+    specs = (("LCP_ms", "field_lcp", "Field LCP (real users, CrUX)", 2.5), ("INP_ms", "field_inp", "Field INP (real users, CrUX)", 2.5), ("CLS", "field_cls", "Field CLS (real users, CrUX)", 2.0))
+    by_id = {c["id"]: c for c in checks}
+    for key, cid, label, weight in specs:
+        m = metrics.get(key)
+        if not isinstance(m, dict) or m.get("category") not in category_to_status:
+            continue
+        note = f"p75={m.get('percentile')} ({m.get('category')}), {scope}, {psi.get('strategy', 'mobile')}"
+        status = category_to_status[m["category"]]
+        if cid in by_id:
+            by_id[cid].update({"status": status, "note": note, "source": "crux"})
+        else:
+            checks.append(check(cid, "performance_cwv", label, status, weight, note, source="crux"))
+    return checks
+
+
 def merge_overrides(checks: list[dict], overrides_data: dict | list) -> list[dict]:
     by_id = {c["id"]: c for c in checks}
     incoming = overrides_data.get("checks", overrides_data) if isinstance(overrides_data, dict) else overrides_data
@@ -309,7 +331,7 @@ def merge_overrides(checks: list[dict], overrides_data: dict | list) -> list[dic
             by_id[cid].update({k: v for k, v in ov.items() if k in ("status", "note", "weight", "label", "pillar")})
             by_id[cid]["source"] = ov.get("source", "browser")
         elif ov.get("pillar") in PILLAR_WEIGHTS:
-            c = check(cid, ov["pillar"], ov.get("label", cid), ov.get("status", "unverified"), float(ov.get("weight", 1.0)), ov.get("note", ""), ov.get("source", "browser"))
+            c = check(cid, ov["pillar"], str(ov.get("label", cid)), str(ov.get("status", "unverified")), float(ov.get("weight", 1.0)), str(ov.get("note", "")), str(ov.get("source", "browser")))
             checks.append(c)
             by_id[cid] = c
     return checks
@@ -420,6 +442,7 @@ def main() -> int:
     ap.add_argument("preflight_json", help="Path to preflight.json")
     ap.add_argument("--crawl", help="Optional site-crawl.json to score full-site findings automatically")
     ap.add_argument("--schema-report", help="Optional schema-report.json from schema_audit.py")
+    ap.add_argument("--psi", help="Optional psi.json from psi_check.py (adds CrUX field CWV checks)")
     ap.add_argument("--checks", help="Optional JSON file overriding/adding browser-verified check statuses")
     ap.add_argument("--previous", help="Optional prior scorecard.json for delta calculation")
     ap.add_argument("--out", help="Optional path to write scorecard.json instead of stdout")
@@ -440,6 +463,12 @@ def main() -> int:
         srep = json.loads(Path(args.schema_report).read_text(encoding="utf-8"))
         checks = apply_schema_report_checks(checks, srep)
         inputs_used.append("schema_report")
+
+    if args.psi:
+        psi = json.loads(Path(args.psi).read_text(encoding="utf-8"))
+        before = len(checks)
+        checks = apply_psi_checks(checks, psi)
+        inputs_used.append("psi_crux" if len(checks) > before or psi.get("field_data_available") else "psi_no_field_data")
 
     if args.checks:
         overrides = json.loads(Path(args.checks).read_text(encoding="utf-8"))

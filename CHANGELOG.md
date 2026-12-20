@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.1.0 (2026-12-20)
+- **Security:** added `is_public_ip()` which also rejects multicast, reserved, site-local, CGNAT, NAT64, 6to4, Teredo and IPv4-mapped ranges that `ipaddress.is_global` lets through. `resolve_and_validate_host()` now returns every validated IP, and the pinned connection tries them in order (fixes false "unreachable" on hosts whose first address is a dead IPv6 route).
+- **Fixed:** `gsc_import.py` escapes Markdown cells, accepts localized headers and decimal-comma CTR/position, falls back to the fixed export column order with a warning, fails loudly on unrecognizable files, and judges low CTR against the median for the same position bucket instead of one global median.
+- **Added:** `score_audit.py --psi psi.json` adds CrUX field LCP/INP/CLS checks (page- or origin-level noted) to the Performance pillar.
+- **Improved:** `safe_open()` returns a capped `error_body`; `psi_check.py` retries 429/5xx, redacts the key from error detail and warns when `--api-key` is used.
+- **Hygiene:** ruff and mypy are clean; the CI lint job is now blocking.
+
 ## v4.0.0 (2026-12-20)
 - **Phase 1 — Security:**
   - Unified all HTTP(S) requests through `preflight_check.safe_open()` with `NoRedirectHandler` and per-hop SSRF validation (fixes redirect-to-private-IP bypass in `fetch_text()` and eliminates duplicate fetch logic in `crawl_site.py`).

@@ -115,51 +115,108 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _make_pinned_http_connection(pinned_ip: str | None):
+# Ranges that ``ipaddress.is_global`` still reports as global (or that tunnel to other addresses).
+# Blocked outright: it is safer to reject a NAT64/6to4 target than to trust the embedded IPv4.
+_EXTRA_BLOCKED_NETWORKS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "0.0.0.0/8",  # "this network"
+        "100.64.0.0/10",  # carrier-grade NAT
+        "192.0.0.0/24",  # IETF protocol assignments
+        "198.18.0.0/15",  # benchmarking
+        "224.0.0.0/4",  # IPv4 multicast
+        "240.0.0.0/4",  # reserved / broadcast
+        "64:ff9b::/96",  # NAT64 (embeds an IPv4 address)
+        "64:ff9b:1::/48",  # local-use NAT64
+        "100::/64",  # discard-only
+        "2001::/32",  # Teredo (embeds an IPv4 address)
+        "2002::/16",  # 6to4 (embeds an IPv4 address)
+        "fec0::/10",  # deprecated site-local
+        "ff00::/8",  # IPv6 multicast
+        "::ffff:0:0/96",  # IPv4-mapped
+    )
+)
+
+
+def is_public_ip(value: "str | ipaddress.IPv4Address | ipaddress.IPv6Address") -> bool:
+    """True only for unicast, globally routable addresses that are not tunnels to other addresses."""
+    try:
+        ip_obj = ipaddress.ip_address(value) if isinstance(value, str) else value
+    except ValueError:
+        return False
+    if not ip_obj.is_global or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_loopback or ip_obj.is_link_local:
+        return False
+    return not any(ip_obj in net for net in _EXTRA_BLOCKED_NETWORKS)
+
+
+def _as_ip_list(pinned: "str | list[str] | tuple[str, ...] | None") -> list[str]:
+    if not pinned:
+        return []
+    return [pinned] if isinstance(pinned, str) else list(pinned)
+
+
+def _connect_pinned(ips: list[str], fallback_host: str, port: int, timeout, source_address):
+    """Try each validated IP in order; raise the last error if none connect."""
+    last_err: OSError | None = None
+    for addr in (ips or [fallback_host])[:4]:
+        try:
+            return socket.create_connection((addr, port), timeout, source_address)
+        except OSError as e:
+            last_err = e
+    raise last_err or OSError("no addresses to connect to")
+
+
+def _make_pinned_http_connection(pinned_ips):
+    ips = _as_ip_list(pinned_ips)
+
     class _PinnedHTTPConnection(http.client.HTTPConnection):
         def connect(self) -> None:
-            target_host = pinned_ip or self.host
-            self.sock = socket.create_connection((target_host, self.port), self.timeout, self.source_address)
-            if self._tunnel_host:
-                self._tunnel()
+            self.sock = _connect_pinned(ips, self.host, self.port, self.timeout, self.source_address)  # type: ignore[attr-defined]
+            if self._tunnel_host:  # type: ignore[attr-defined]
+                self._tunnel()  # type: ignore[attr-defined]
 
     return _PinnedHTTPConnection
 
 
-def _make_pinned_https_connection(pinned_ip: str | None):
+def _make_pinned_https_connection(pinned_ips):
+    ips = _as_ip_list(pinned_ips)
+
     class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self) -> None:
-            target_host = pinned_ip or self.host
-            sock = socket.create_connection((target_host, self.port), self.timeout, self.source_address)
-            if self._tunnel_host:
+            sock = _connect_pinned(ips, self.host, self.port, self.timeout, self.source_address)  # type: ignore[attr-defined]
+            if self._tunnel_host:  # type: ignore[attr-defined]
                 self.sock = sock
-                self._tunnel()
-            server_name = self._tunnel_host if self._tunnel_host else self.host
-            self.sock = self._context.wrap_socket(sock, server_hostname=server_name)
+                self._tunnel()  # type: ignore[attr-defined]
+            server_name = self._tunnel_host if self._tunnel_host else self.host  # type: ignore[attr-defined]
+            self.sock = self._context.wrap_socket(sock, server_hostname=server_name)  # type: ignore[attr-defined]
 
     return _PinnedHTTPSConnection
 
 
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, pinned_ip: str | None):
+    def __init__(self, pinned_ips):
         super().__init__()
-        self._conn_cls = _make_pinned_http_connection(pinned_ip)
+        self._conn_cls = _make_pinned_http_connection(pinned_ips)
 
     def http_open(self, req):
         return self.do_open(self._conn_cls, req)
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, context: ssl.SSLContext, pinned_ip: str | None):
+    def __init__(self, context: ssl.SSLContext, pinned_ips):
         super().__init__(context=context)
-        self._conn_cls = _make_pinned_https_connection(pinned_ip)
+        self._conn_cls = _make_pinned_https_connection(pinned_ips)
 
     def https_open(self, req):
         return self.do_open(self._conn_cls, req, context=self._context)
 
 
-def resolve_and_validate_host(url: str) -> tuple[bool, str | None, str | None, int | None]:
-    """Validate URL scheme/host, resolve DNS once, verify ALL returned IPs are global, return pinned IP."""
+def resolve_and_validate_host(url: str) -> tuple[bool, list[str] | None, str | None, int | None]:
+    """Validate scheme/host, resolve DNS ONCE, require EVERY returned IP to be public.
+
+    Returns (safe, validated_ips, error_reason, port). ``validated_ips`` keeps resolver order
+    (de-duplicated) so callers can fall back to the next address if one is unreachable.
+    """
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https"):
         return False, None, f"disallowed_scheme:{parsed.scheme}", None
@@ -172,29 +229,30 @@ def resolve_and_validate_host(url: str) -> tuple[bool, str | None, str | None, i
         return False, None, "loopback_or_local_hostname", port
     try:
         ip_obj = ipaddress.ip_address(low)
-        if not ip_obj.is_global:
-            return False, None, f"non_global_ip:{ip_obj}", port
-        return True, str(ip_obj), None, port
     except ValueError:
-        pass
+        ip_obj = None
+    if ip_obj is not None:
+        if not is_public_ip(ip_obj):
+            return False, None, f"non_global_ip:{ip_obj}", port
+        return True, [str(ip_obj)], None, port
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as e:
         return False, None, f"dns_error:{e}", port
     if not infos:
         return False, None, "dns_empty", port
-    pinned_ip: str | None = None
+    ips: list[str] = []
     for info in infos:
         addr = str(info[4][0])
         try:
-            ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
+            resolved = ipaddress.ip_address(addr.split("%", 1)[0])
         except ValueError:
             return False, None, f"invalid_resolved_ip:{addr}", port
-        if not ip_obj.is_global:
-            return False, None, f"resolves_to_non_global_ip:{ip_obj}", port
-        if pinned_ip is None:
-            pinned_ip = str(ip_obj)
-    return True, pinned_ip, None, port
+        if not is_public_ip(resolved):
+            return False, None, f"resolves_to_non_global_ip:{resolved}", port
+        if str(resolved) not in ips:
+            ips.append(str(resolved))
+    return True, ips, None, port
 
 
 def is_safe_public_url(url: str) -> tuple[bool, str | None]:
@@ -218,7 +276,7 @@ def safe_open(
     ctx = ssl.create_default_context()
 
     for _ in range(max_hops):
-        safe, pinned_ip, reason, _port = resolve_and_validate_host(curr)
+        safe, pinned_ips, reason, _port = resolve_and_validate_host(curr)
         if not safe:
             msg = f"Blocked unsafe URL ({reason})"
             hops.append({"url": curr, "error": msg})
@@ -242,8 +300,8 @@ def safe_open(
         req = urllib.request.Request(curr, headers=req_headers, method="GET")
         opener = urllib.request.build_opener(
             NoRedirectHandler(),
-            _PinnedHTTPHandler(pinned_ip),
-            _PinnedHTTPSHandler(ctx, pinned_ip),
+            _PinnedHTTPHandler(pinned_ips),
+            _PinnedHTTPSHandler(ctx, pinned_ips),
         )
         try:
             with opener.open(req, timeout=timeout) as resp:
@@ -271,6 +329,10 @@ def safe_open(
             status = e.code
             hdrs = dict(e.headers.items()) if e.headers else {}
             location = e.headers.get("Location") if e.headers else None
+            try:
+                err_body = e.read(4096).decode("utf-8", errors="replace") if status >= 400 else ""
+            except Exception:
+                err_body = ""
             hops.append({"url": curr, "status": status, "location": location})
             if status in (301, 302, 303, 307, 308) and location:
                 curr = urllib.parse.urljoin(curr, location)
@@ -284,6 +346,7 @@ def safe_open(
                 "headers": hdrs,
                 "content_type": hdrs.get("Content-Type", ""),
                 "body": "",
+                "error_body": err_body,
                 "error": f"HTTP {status}",
                 "blocked_unsafe": False,
                 "user_agent_used": ua,
@@ -378,7 +441,7 @@ def check_tls_certificate(hostname: str, port: int = 443, check_schannel: bool =
         info["windows_schannel_status"] = "skipped_invalid_hostname"
         return info
 
-    safe, pinned_ip, reason, _p = resolve_and_validate_host(f"https://{hostname}:{port}/")
+    safe, pinned_ips, reason, _p = resolve_and_validate_host(f"https://{hostname}:{port}/")
     if not safe:
         info["openssl_verified"] = False
         info["openssl_error"] = f"Blocked unsafe URL ({reason})"
@@ -387,19 +450,18 @@ def check_tls_certificate(hostname: str, port: int = 443, check_schannel: bool =
 
     try:
         ctx = ssl.create_default_context()
-        target_addr = pinned_ip or hostname
-        with socket.create_connection((target_addr, port), timeout=10) as sock:
+        with _connect_pinned(_as_ip_list(pinned_ips), hostname, port, 10, None) as sock:
             with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
                 cert = ssock.getpeercert()
                 info["protocol"] = ssock.version()
-                issuer = dict(x[0] for x in cert.get("issuer", [])) if cert else {}
+                issuer = dict(x[0] for x in cert.get("issuer", [])) if cert else {}  # type: ignore[misc]
                 info["issuer_cn"] = issuer.get("commonName")
                 info["issuer_org"] = issuer.get("organizationName")
                 not_after_raw = cert.get("notAfter") if cert else None
                 info["not_after"] = not_after_raw
                 if not_after_raw:
                     expiry = datetime.datetime.strptime(
-                        not_after_raw, "%b %d %H:%M:%S %Y %Z"
+                        str(not_after_raw), "%b %d %H:%M:%S %Y %Z"
                     ).replace(tzinfo=datetime.timezone.utc)
                     now = datetime.datetime.now(datetime.timezone.utc)
                     days_left = (expiry - now).days

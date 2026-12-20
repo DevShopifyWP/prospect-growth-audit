@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -61,6 +62,10 @@ def parse_psi_response(raw: dict, strategy: str) -> dict:
     }
 
 
+def _redact(text: str, secret: str) -> str:
+    return text.replace(secret, "***") if secret else text
+
+
 def fetch_psi(url: str, api_key: str | None = None, strategy: str = "mobile") -> dict:
     key = api_key or os.environ.get("PSI_API_KEY", "").strip()
     if not key:
@@ -72,7 +77,12 @@ def fetch_psi(url: str, api_key: str | None = None, strategy: str = "mobile") ->
             "note": "No PSI_API_KEY / --api-key supplied; CrUX field metrics remain [REQUIRES ACCESS].",
         }
     query = urllib.parse.urlencode({"url": url, "strategy": strategy, "key": key, "category": "performance"})
-    res = pc.safe_open(f"{PSI_ENDPOINT}?{query}", max_bytes=2_000_000, timeout=45, max_hops=3)
+    res: dict = {}
+    for attempt in range(3):
+        res = pc.safe_open(f"{PSI_ENDPOINT}?{query}", max_bytes=2_000_000, timeout=45, max_hops=3)
+        if res.get("ok") or res.get("status") not in (429, 500, 502, 503, 504):
+            break
+        time.sleep(min(20.0, 2.0 * (2**attempt)))
     if not res.get("ok"):
         return {
             "url": url,
@@ -80,6 +90,8 @@ def fetch_psi(url: str, api_key: str | None = None, strategy: str = "mobile") ->
             "status": "error",
             "field_data_available": False,
             "error": res.get("error"),
+            "http_status": res.get("status"),
+            "detail": _redact(res.get("error_body", ""), key)[:500],
         }
     try:
         data = json.loads(res["body"])
@@ -93,10 +105,12 @@ def fetch_psi(url: str, api_key: str | None = None, strategy: str = "mobile") ->
 def main() -> int:
     ap = argparse.ArgumentParser(description="Optional Google PageSpeed Insights / CrUX field-data check.")
     ap.add_argument("url", help="Target public URL")
-    ap.add_argument("--api-key", help="Google PSI API key (or set PSI_API_KEY env var)")
+    ap.add_argument("--api-key", help="Google PSI API key (prefer the PSI_API_KEY env var: flags leak via shell history and `ps`)")
     ap.add_argument("--strategy", choices=("mobile", "desktop"), default="mobile")
     ap.add_argument("--out", help="Optional JSON output path")
     args = ap.parse_args()
+    if args.api_key:
+        print("warning: --api-key is visible in shell history and process lists; prefer PSI_API_KEY.", file=sys.stderr)
 
     result = fetch_psi(pc.normalize_url(args.url), api_key=args.api_key, strategy=args.strategy)
     payload = json.dumps(result, indent=2)

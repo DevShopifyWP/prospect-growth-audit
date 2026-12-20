@@ -474,7 +474,7 @@ def build_site_report(
         "stop_reason": stop_reason,
         "effective_delay_sec": effective_delay,
         "user_agent_used": user_agent_used or pc.DEFAULT_USER_AGENT,
-        "issue_counts": {k: len(v) for k, v in issues.items()},
+        "issue_counts": {k: len(v) for k, v in issues.items()},  # type: ignore[arg-type]
     }
     return {"summary": summary, "issues": issues, "pages": pages}
 

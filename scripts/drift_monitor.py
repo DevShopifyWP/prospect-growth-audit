@@ -9,7 +9,6 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-
 SEVERITY_ORDER = {"CRITICAL": 0, "WARNING": 1, "INFO": 2}
 SECURITY_HEADERS = [
     "strict-transport-security",
