@@ -392,6 +392,9 @@ def build_site_report(
     user_agent_used: str = "",
     robots_status: int | None = None,
     skipped_query_variants: int = 0,
+    sitemap_truncated: bool = False,
+    sitemap_child_sitemaps_declared: int = 0,
+    sitemap_child_sitemaps_read: int = 0,
 ) -> dict:
     by_url = {pg["url"]: pg for pg in pages}
     inlink_counts: dict[str, int] = collections.Counter()
@@ -524,15 +527,26 @@ def build_site_report(
     sm_crawled = sum(1 for u in sitemap_urls if u in by_url)
     sm_total = len(sitemap_urls)
     if sm_total > 0:
-        coverage_disclosure = f"Sampled {sm_crawled} of {sm_total} discovered sitemap URLs (pages crawled: {len(pages)}, cap reached: {hit_cap})."
+        if sitemap_truncated:
+            coverage_disclosure = (
+                f"Sampled {sm_crawled} of {sm_total}+ sitemap URLs "
+                f"(sitemap list truncated at the limit; the real total is higher)"
+            )
+        else:
+            coverage_disclosure = f"Sampled {sm_crawled} of {sm_total} discovered sitemap URLs (pages crawled: {len(pages)}, cap reached: {hit_cap})."
     else:
         coverage_disclosure = f"Crawled {len(pages)} discovered page(s); no sitemap URLs seeded (cap reached: {hit_cap})."
+    if sitemap_child_sitemaps_declared > sitemap_child_sitemaps_read:
+        coverage_disclosure = f"{coverage_disclosure.rstrip('.')} ({sitemap_child_sitemaps_read} of {sitemap_child_sitemaps_declared} child sitemaps read)."
 
     summary = {
         "start_url": start_url,
         "pages_crawled": len(pages),
         "sitemap_urls_crawled": sm_crawled,
         "sitemap_urls_discovered": sm_total,
+        "sitemap_truncated": bool(sitemap_truncated),
+        "sitemap_child_sitemaps_declared": int(sitemap_child_sitemaps_declared),
+        "sitemap_child_sitemaps_read": int(sitemap_child_sitemaps_read),
         "coverage_disclosure": coverage_disclosure,
         "skipped_by_robots": skipped_by_robots,
         "skipped_query_variants": skipped_query_variants,
@@ -607,6 +621,7 @@ def crawl_site(
     user_agent: str | None = None,
     max_consecutive_429: int = 5,
     max_retries: int = 2,
+    max_sitemap_urls: int = 1000,
 ) -> dict:
     ua = user_agent or pc.DEFAULT_USER_AGENT
     start_url = canonicalize_crawl_url(pc.normalize_url(start_url))
@@ -643,12 +658,20 @@ def crawl_site(
 
     effective_delay = max(delay, min(robots_delay, 10.0)) if (respect_robots and robots_delay is not None) else delay
 
+    max_sitemap_urls = max(100, min(int(max_sitemap_urls), 5000))
     sitemap_urls: set[str] = set()
+    sitemap_truncated = False
+    sitemap_child_declared = 0
+    sitemap_child_read = 0
     if respect_sitemap:
         candidates = declared_sitemaps if declared_sitemaps else [f"{origin}/sitemap_index.xml", f"{origin}/sitemap.xml"]
         for sm_url in candidates:
-            sm_full = pc.collect_sitemap_urls(sm_url, max_children=25, max_urls=1000)
+            sm_full = pc.collect_sitemap_urls(sm_url, max_children=25, max_urls=max_sitemap_urls)
             if sm_full.get("root_status") == 200:
+                if sm_full.get("truncated"):
+                    sitemap_truncated = True
+                sitemap_child_declared += int(sm_full.get("child_count_declared") or 0)
+                sitemap_child_read += len(sm_full.get("child_sitemaps") or [])
                 for u in sm_full.get("all_urls", []):
                     cu = canonicalize_crawl_url(u)
                     if should_crawl(cu, base_host):
@@ -753,6 +776,9 @@ def crawl_site(
         user_agent_used=ua,
         robots_status=robots_status,
         skipped_query_variants=skipped_query_variants,
+        sitemap_truncated=sitemap_truncated,
+        sitemap_child_sitemaps_declared=sitemap_child_declared,
+        sitemap_child_sitemaps_read=sitemap_child_read,
     )
 
 
@@ -760,6 +786,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Bounded, polite, SSRF-safe full-site SEO crawler.")
     ap.add_argument("url", help="Start URL (homepage)")
     ap.add_argument("--max-pages", type=int, default=150, help="Maximum pages to crawl (default: 150)")
+    ap.add_argument("--max-sitemap-urls", type=int, default=1000, help="Maximum sitemap URLs to load (100-5000, default: 1000)")
     ap.add_argument("--workers", type=int, default=4, help="Concurrent workers 1-8 (default: 4)")
     ap.add_argument("--delay", type=float, default=0.15, help="Minimum delay between requests in seconds")
     ap.add_argument("--no-sitemap", action="store_true", help="Skip automatic sitemap seeding")
@@ -773,6 +800,7 @@ def main() -> int:
         workers=args.workers,
         delay=max(0.0, args.delay),
         respect_sitemap=not args.no_sitemap,
+        max_sitemap_urls=max(100, min(args.max_sitemap_urls, 5000)),
     )
     if args.markdown:
         Path(args.markdown).write_text(render_markdown(report), encoding="utf-8")

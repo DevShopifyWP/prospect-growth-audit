@@ -195,5 +195,84 @@ class TestCanonicalizationAndQueryCapT2(unittest.TestCase):
         self.assertIn("skipped query variants: `47`", cs.render_markdown(rep))
 
 
+class TestSitemapTruncationT3(unittest.TestCase):
+    def test_1200_urls_truncated_at_1000_and_badge_rendered(self):
+        import render_html_report as rhr
+
+        urls = [f"https://example.com/p-{i}" for i in range(1200)]
+        xml_body = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + "".join(f"<url><loc>{u}</loc></url>" for u in urls)
+            + "</urlset>"
+        )
+
+        def fake_fetch_text(url, max_bytes=250_000, user_agent=None):
+            if url.endswith("/robots.txt"):
+                return {"status": 404, "content": ""}
+            if url.endswith("/sitemap_index.xml"):
+                return {"status": 200, "content": xml_body}
+            return {"status": 404, "content": ""}
+
+        with (
+            mock.patch.object(pc, "fetch_text", side_effect=fake_fetch_text),
+            mock.patch.object(
+                cs,
+                "fetch_page_single",
+                return_value={"status": 200, "final_url": "https://example.com/", "html": "<title>OK</title><h1>OK</h1>"},
+            ),
+            mock.patch("time.sleep"),
+        ):
+            rep = cs.crawl_site("https://example.com/", max_pages=1, workers=1, delay=0.0, max_sitemap_urls=1000)
+
+        s = rep["summary"]
+        self.assertTrue(s["sitemap_truncated"])
+        self.assertEqual(s["sitemap_urls_discovered"], 1000)
+        self.assertIn("1000+", s["coverage_disclosure"])
+        self.assertIn("truncated at the limit", s["coverage_disclosure"])
+        html_out = rhr.render_html_report("Audit", None, [], crawl_summary=rep)
+        self.assertIn("truncated", html_out)
+        self.assertIn("warn-badge", html_out)
+
+    def test_30_declared_children_with_max_25_reports_25_of_30(self):
+        index_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + "".join(f"<sitemap><loc>https://example.com/sm-{i}.xml</loc></sitemap>" for i in range(30))
+            + "</sitemapindex>"
+        )
+        child_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            '<url><loc>https://example.com/item</loc></url>'
+            "</urlset>"
+        )
+
+        def fake_fetch_text(url, max_bytes=250_000, user_agent=None):
+            if url.endswith("/robots.txt"):
+                return {"status": 404, "content": ""}
+            if url.endswith("/sitemap_index.xml"):
+                return {"status": 200, "content": index_xml}
+            if "/sm-" in url:
+                return {"status": 200, "content": child_xml}
+            return {"status": 404, "content": ""}
+
+        with (
+            mock.patch.object(pc, "fetch_text", side_effect=fake_fetch_text),
+            mock.patch.object(
+                cs,
+                "fetch_page_single",
+                return_value={"status": 200, "final_url": "https://example.com/", "html": "<title>OK</title><h1>OK</h1>"},
+            ),
+            mock.patch("time.sleep"),
+        ):
+            rep = cs.crawl_site("https://example.com/", max_pages=1, workers=1, delay=0.0)
+
+        s = rep["summary"]
+        self.assertEqual(s["sitemap_child_sitemaps_declared"], 30)
+        self.assertEqual(s["sitemap_child_sitemaps_read"], 25)
+        self.assertIn("25 of 30 child sitemaps read", s["coverage_disclosure"])
+
+
 if __name__ == "__main__":
     unittest.main()

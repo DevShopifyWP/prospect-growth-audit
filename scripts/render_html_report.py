@@ -149,10 +149,11 @@ def render_html_report(
         s = crawl_summary["summary"]
         ic = s.get("issue_counts") or {}
         cov_note = html.escape(str(s.get("coverage_disclosure") or f"{int(s.get('pages_crawled',0))} pages crawled · {int(s.get('sitemap_urls_discovered',0))} sitemap URLs discovered"))
+        trunc_badge = ' <span class="badge warn-badge">truncated</span>' if s.get("sitemap_truncated") else ""
         rows = "".join(f"<tr><td>{html.escape(k.replace('_',' ').title())}</td><td><strong>{int(v)}</strong></td></tr>" for k, v in ic.items())
         crawl_html = (
             f'<section class="card"><h2>Full-Site Crawl Snapshot</h2>'
-            f'<p class="coverage-banner"><strong>Coverage:</strong> {cov_note}</p>'
+            f'<p class="coverage-banner"><strong>Coverage:</strong> {cov_note}{trunc_badge}</p>'
             f'<div class="table-wrap"><table><thead><tr><th>Check</th><th>Count</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
         )
 
@@ -199,6 +200,7 @@ def render_html_report(
   .p-val {{ font-size:1.15rem; font-weight:700; margin:4px 0; }}
   .p-meta {{ font-size:.78rem; color:var(--muted); }}
   .badge {{ background:#e2e8f0; color:#0f172a; border-radius:6px; padding:1px 6px; font-size:.78rem; }}
+  .warn-badge {{ background:#fef3c7; color:#92400e; }}
   .disclaimer {{ font-size:.82rem; color:var(--muted); margin:12px 0 0; font-style:italic; }}
   .sec-tag {{ display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); margin-bottom:6px; }}
   .table-wrap {{ overflow-x:auto; }}
