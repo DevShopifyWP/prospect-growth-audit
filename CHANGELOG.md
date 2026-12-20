@@ -1,5 +1,21 @@
 # Changelog
 
+## v4.2.0 (2026-12-20)
+- **Security/Correctness:**
+  - `crawl_site.py` now fails closed on `5xx`/unreachable `robots.txt` (`stop_reason: "robots_unreachable"`, RFC 9309 §2.3.1), while `3xx`/`4xx` still allow crawling; exposes `robots_status` in `summary` and Markdown (T1).
+  - Fixed `references/cold-email-spec.md` structure so all `Absolute Constraints` bullets appear before `## Compliance Note`, and added opt-in `--require-footer` validation (opt-out + postal address after `--`, excluded from 70–105 body word count) in `validate_deliverables.py` (T7).
+  - Added `Supported Versions` policy to `SECURITY.md` and a README CLI-script existence test in `tests/test_repo_hygiene.py` (T10).
+- **Crawler:**
+  - Canonicalized crawl URLs (scheme/host case, trailing dot, default ports, userinfo, fragment, RFC 3986 percent-encoding, sorted query pairs minus tracking params while preserving trailing slash and `http` vs `https`), extended `UNSAFE_QUERY_HINTS`, and capped query variants per path at `MAX_QUERY_VARIANTS_PER_PATH = 3` (`skipped_query_variants`) (T2).
+  - Reported sitemap truncation and skipped child sitemaps honestly (`sitemap_truncated`, `sitemap_child_sitemaps_declared`, `sitemap_child_sitemaps_read`, `--max-sitemap-urls` `100..5000`, and visible `truncated` HTML badge) (T3).
+  - Extended `_parse_retry_after()` to parse HTTP-dates, reject `nan`/`inf`, and clamp `0..30s`; added `MAX_ROBOTS_CRAWL_DELAY_SEC = 10.0` with visible `robots_crawl_delay_requested` and `crawl_delay_capped` reporting (T4).
+  - Replaced the batch barrier with a rolling `ThreadPoolExecutor` and lock-free `reserve_slot()` delay scheduling (T9), and added mutually exclusive `--user-agent` / `--browser-ua` CLI flags (T10).
+- **Data:**
+  - Added sourced `references/google-feature-status.json` (verified `developers.google.com` URLs for `HowTo`, `FAQPage`, `ClaimReview`, `SpecialAnnouncement`, and `PracticeProblem`; `Dataset` excluded) loaded by `schema_audit.py` as `INFO`-only, cited every dated claim in `references/google-standards.md` (removed unverified September 2025 QRG date), added neutral/unscored `google_user_triggered` (`Google-NotebookLM`) to `AI_BOTS`, and added schema/host/staleness hygiene tests (T5).
+  - Renamed `pillar_labels.performance_cwv` to `Performance & Core Web Vitals`, bumped `rubric_version` to `1.1.0`, added `data_sources` counts to the pillar and Markdown summary, and regenerated `tests/fixtures/scorecard_golden.json` (T6).
+- **Docs:**
+  - Rendered `gsc-insights.json` in `render_html_report.py` with full `html.escape` protection (tested against XSS payloads), documented `PSI_API_KEY` -> `score_audit.py --psi` and GSC steps in `README.md` / `references/modes.md` / `SKILL.md`, and added `Network vs. Offline Scripts` and `Upgrading from 3.x / 4.0` sections to `README.md` (T8).
+
 ## v4.1.0 (2026-12-20)
 - **Security:** added `is_public_ip()` which also rejects multicast, reserved, site-local, CGNAT, NAT64, 6to4, Teredo and IPv4-mapped ranges that `ipaddress.is_global` lets through. `resolve_and_validate_host()` now returns every validated IP, and the pinned connection tries them in order (fixes false "unreachable" on hosts whose first address is a dead IPv6 route).
 - **Fixed:** `gsc_import.py` escapes Markdown cells, accepts localized headers and decimal-comma CTR/position, falls back to the fixed export column order with a warning, fails loudly on unrecognizable files, and judges low CTR against the median for the same position bucket instead of one global median.
