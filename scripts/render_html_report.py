@@ -148,10 +148,11 @@ def render_html_report(
     if crawl_summary and isinstance(crawl_summary.get("summary"), dict):
         s = crawl_summary["summary"]
         ic = s.get("issue_counts") or {}
+        cov_note = html.escape(str(s.get("coverage_disclosure") or f"{int(s.get('pages_crawled',0))} pages crawled · {int(s.get('sitemap_urls_discovered',0))} sitemap URLs discovered"))
         rows = "".join(f"<tr><td>{html.escape(k.replace('_',' ').title())}</td><td><strong>{int(v)}</strong></td></tr>" for k, v in ic.items())
         crawl_html = (
             f'<section class="card"><h2>Full-Site Crawl Snapshot</h2>'
-            f'<p><strong>{int(s.get("pages_crawled",0))}</strong> pages crawled · <strong>{int(s.get("sitemap_urls_discovered",0))}</strong> sitemap URLs discovered</p>'
+            f'<p class="coverage-banner"><strong>Coverage:</strong> {cov_note}</p>'
             f'<div class="table-wrap"><table><thead><tr><th>Check</th><th>Count</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
         )
 

@@ -23,13 +23,21 @@ TRACKED_CRAWL_CRITICAL = ("broken_internal_links", "error_pages_4xx_5xx", "inval
 TRACKED_CRAWL_WARNING = ("duplicate_titles", "missing_meta_descriptions", "thin_pages_under_200_words", "robots_blocked_sitemap_urls")
 
 
-def clean_domain_key(preflight: dict) -> str:
-    key = preflight.get("canonical_domain_key")
-    if key:
-        return re.sub(r"[^a-z0-9.-]", "-", key.lower())
-    url = (preflight.get("homepage_trace") or {}).get("final_url") or preflight.get("input_url", "site")
-    host = urllib.parse.urlparse(url).hostname or "site"
-    return re.sub(r"[^a-z0-9.-]", "-", host.lower().removeprefix("www."))
+def clean_domain_key(preflight: dict, audits_root: Path | None = None) -> str:
+    """Return a path-traversal-safe directory key (never empty, never '.' or '..')."""
+    raw = preflight.get("canonical_domain_key")
+    if not raw:
+        url = (preflight.get("homepage_trace") or {}).get("final_url") or preflight.get("input_url", "site")
+        raw = (urllib.parse.urlparse(url).hostname or "site").lower().removeprefix("www.")
+    key = re.sub(r"[^a-z0-9.-]", "-", str(raw).lower().removeprefix("www."))
+    key = re.sub(r"\.{2,}", ".", key).strip(".-")
+    if not key or set(key) <= {"."}:
+        key = "site"
+    if audits_root is not None:
+        resolved = (audits_root / key).resolve()
+        if not resolved.is_relative_to(audits_root.resolve()):
+            raise ValueError(f"Unsafe domain key escapes audits root: {key!r}")
+    return key
 
 
 def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict | None = None) -> dict:
@@ -80,6 +88,7 @@ def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict
         "llms_txt_status": emg.get("llms_txt_status"),
         "ai_catalog_json_status": emg.get("ai_catalog_json_status"),
         "overall_score": scorecard.get("overall_score") if isinstance(scorecard, dict) else None,
+        "rubric_version": scorecard.get("rubric_version") if isinstance(scorecard, dict) else None,
         "coverage_measured": scorecard.get("measured_checks") if isinstance(scorecard, dict) else None,
         "crawl_counts": (
             {k: int(((crawl.get("summary") or {}).get("issue_counts") or {}).get(k, 0)) for k in TRACKED_CRAWL_CRITICAL + TRACKED_CRAWL_WARNING}
@@ -191,7 +200,10 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
     if new_og_issues:
         add_event(events, "WARNING", "og_image_issue_introduced", prev.get("og_image_issues"), curr.get("og_image_issues"), f"Fix og:image issues: {', '.join(new_og_issues)}.")
 
-    # 10. Overall score delta (when scorecards provided)
+    # 10. Overall score delta & rubric version guard (when scorecards provided)
+    p_rv, c_rv = prev.get("rubric_version"), curr.get("rubric_version")
+    if p_rv and c_rv and p_rv != c_rv:
+        add_event(events, "WARNING", "rubric_version_mismatch", p_rv, c_rv, "Scoring rubric weights changed between snapshots; interpret score delta cautiously.")
     p_sc, c_sc = prev.get("overall_score"), curr.get("overall_score")
     if isinstance(p_sc, (int, float)) and isinstance(c_sc, (int, float)) and p_sc != c_sc:
         delta = round(c_sc - p_sc, 1)
@@ -276,10 +288,13 @@ def main() -> int:
     preflight = json.loads(pf_path.read_text(encoding="utf-8"))
     scorecard = json.loads(Path(args.scorecard).read_text(encoding="utf-8")) if args.scorecard else None
     crawl = json.loads(Path(args.crawl).read_text(encoding="utf-8")) if args.crawl else None
-    domain = clean_domain_key(preflight)
+    audits_root = Path("audits").resolve()
+    domain = clean_domain_key(preflight, audits_root=None if args.store_dir else audits_root)
     snap_date = args.date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
-    store_dir = Path(args.store_dir) if args.store_dir else Path("audits") / domain / "snapshots"
+    store_dir = Path(args.store_dir).resolve() if args.store_dir else (audits_root / domain / "snapshots").resolve()
+    if not args.store_dir and not store_dir.is_relative_to(audits_root):
+        raise ValueError(f"Resolved snapshot directory escapes audits root: {store_dir}")
     prev_path = Path(args.previous) if args.previous else store_dir / "latest.json"
 
     curr_snap = extract_snapshot(preflight, scorecard, crawl)

@@ -85,26 +85,32 @@ Copy and paste any prompt below into Google Antigravity, Claude Code, or Codex:
 ### Direct CLI Usage (Zero Dependencies)
 
 ```bash
-# 1. SSRF-safe preflight check
+# 1. SSRF-safe preflight check (add --test-ai-bots to compare live AI search-bot HTTP status codes)
 python scripts/preflight_check.py "https://example.com" --out audits/example.com/preflight.json
 
-# 2. Full-site polite SEO crawl (up to 150 pages default)
+# 2. Full-site polite SEO crawl (honors Crawl-delay, Retry-After, robots.txt self-UA, hreflang reciprocity)
 python scripts/crawl_site.py "https://example.com" --max-pages 150 --out audits/example.com/site-crawl.json --markdown audits/example.com/site-crawl-summary.md
 
 # 3. Validate Schema.org JSON-LD & generate verified starter markup
 python scripts/schema_audit.py --input blocks.json --out-report audits/example.com/schema-report.json
 python scripts/schema_audit.py --generate-from verified-facts.json --out-jsonld audits/example.com/schema-fixes.jsonld
 
-# 4. Weekly drift baseline & regression diff (supports optional --crawl)
+# 4. Optional CrUX / PageSpeed Insights field metrics (requires user-supplied API key)
+python scripts/psi_check.py "https://example.com" --api-key "$PSI_API_KEY" --out audits/example.com/psi.json
+
+# 5. Optional Search Console CSV export analysis (striking-distance pos 8-20 & low-CTR titles)
+python scripts/gsc_import.py Queries.csv --brand "Example" --out audits/example.com/gsc-insights.json --markdown audits/example.com/gsc-insights.md
+
+# 6. Weekly drift baseline & regression diff (supports optional --crawl)
 python scripts/drift_monitor.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --save --markdown audits/example.com/drift-report.md
 
-# 5. Deterministic Evidence-Based Audit Health Scorecard (wires crawl & schema automatically)
+# 7. Deterministic versioned Audit Health Scorecard (configured in scoring.json)
 python scripts/score_audit.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --schema-report audits/example.com/schema-report.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
 
-# 6. Export print-to-PDF single-file HTML report
+# 8. Export print-to-PDF single-file HTML report (includes safe links & Copy JSON-LD kit)
 python scripts/render_html_report.py --dir audits/example.com --title "Example.com Complete Audit"
 
-# 7. Mode-aware deliverable & JSON-LD quality gate
+# 9. Mode-aware deliverable & JSON-LD quality gate
 python scripts/validate_deliverables.py --dir audits/example.com --mode full --agency-name "My Agency"
 ```
 
@@ -119,10 +125,18 @@ python scripts/validate_deliverables.py --dir audits/example.com --mode full --a
 
 ---
 
+## Synthetic Sample Output
+
+See [`examples/sample-audit/`](examples/sample-audit/) for a completely fictional example (`acme-example.invalid`) showing `scorecard.json`, `site-crawl-summary.md`, `schema-fixes.jsonld`, and `audit-report.html`. (Real client runs stay inside git-ignored `audits/`.)
+
+## Outreach Compliance Note (Not Legal Advice)
+
+If you use `prospect` mode cold outreach, confirm your template complies with **CAN-SPAM**, **GDPR / ePrivacy**, and **CASL** (accurate sender identity, postal address where required, working opt-out path, lawful basis). `--agency-name` is strictly opt-in — review templates with qualified legal counsel before sending at scale.
+
 ## Running Tests
 
 ```bash
-python -m py_compile scripts/preflight_check.py scripts/drift_monitor.py scripts/score_audit.py scripts/validate_deliverables.py
+python -m compileall -q scripts tests
 python -m unittest discover -s tests -v
 ```
 

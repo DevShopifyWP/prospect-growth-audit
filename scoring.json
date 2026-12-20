@@ -1,0 +1,25 @@
+{
+  "rubric_version": "1.0.0",
+  "pillar_weights": {
+    "technical_crawl": 0.20,
+    "performance_cwv": 0.15,
+    "onpage_content": 0.15,
+    "structured_data": 0.15,
+    "ai_search_readiness": 0.15,
+    "ux_accessibility_cro": 0.20
+  },
+  "pillar_labels": {
+    "technical_crawl": "Technical & Crawl",
+    "performance_cwv": "Performance & CWV (Lab)",
+    "onpage_content": "On-Page & Content",
+    "structured_data": "Structured Data & Schema",
+    "ai_search_readiness": "AI Search Access & Readiness",
+    "ux_accessibility_cro": "UI/UX, Accessibility & CRO"
+  },
+  "status_scores": {
+    "pass": 1.0,
+    "warn": 0.5,
+    "fail": 0.0
+  },
+  "rubric_disclaimer": "Evidence-based Audit Health Rubric computed strictly from measured checklist items (unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction."
+}

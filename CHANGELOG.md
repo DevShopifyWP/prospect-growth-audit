@@ -1,27 +1,38 @@
 # Changelog
 
-## v3.2.0 (2026-12-20)
-- **Fixed silent 15-URL sitemap cap** in `scripts/crawl_site.py` by adding `collect_sitemap_urls()` in `preflight_check.py` (up to `1,000` URLs across `25` child sitemaps) and reading all `Sitemap:` directives declared in `robots.txt`.
-- **Upgraded `robots.txt` matcher to RFC 9309 longest-match-wins** (wildcards `*`, end anchor `$`, duplicate group merging, `Allow` wins equal-length ties). `crawl_site.py` now respects `Disallow` rules and reports `robots_blocked_sitemap_urls`.
-- **Improved crawl accuracy** in `crawl_site.py`: resolves relative canonicals via `urljoin` (no false `non_self_canonical`), strips `<nav>`/`<header>`/`<footer>`/`<aside>`/`<noscript>`/`<svg>` boilerplate before thin-page word counting, and adds `duplicate_h1`, `missing_canonical`, `sitemap_urls_non_200`, and `missing_html_lang`.
-- **Connected `site-crawl.json` and `schema-report.json` to `score_audit.py`** (`--crawl`, `--schema-report`, `inputs_used` transparency) and **`drift_monitor.py`** (`--crawl` delta rules + `Bingbot` & `Applebot` block tracking; backward compatible with older snapshots).
-- **Expanded `schema_audit.py`**: validates `AggregateOffer`, `ProductGroup` (descending into `hasVariant`), `Organization`/`LocalBusiness` absolute URLs (`url`, `logo`, `sameAs`), and `BreadcrumbList` sequential `position` + `name`.
-- **Upgraded `render_html_report.py`**: safe clickable `[label](https://...)` Markdown links (rejects `javascript:`/`data:`) plus embedded copy-ready `schema-fixes.jsonld` fix kit with one-click Copy button.
+## v4.0.0 (2026-12-20)
+- **Phase 1 — Security:**
+  - Unified all HTTP(S) requests through `preflight_check.safe_open()` with `NoRedirectHandler` and per-hop SSRF validation (fixes redirect-to-private-IP bypass in `fetch_text()` and eliminates duplicate fetch logic in `crawl_site.py`).
+  - Added DNS-rebinding protection via pinned-IP `HTTPConnection`/`HTTPSConnection` subclasses (resolve once, validate all returned IPs are global, connect directly to pinned IP while preserving `Host` header and TLS SNI).
+  - Hardened `check_tls_certificate()` with internal SSRF check, pinned-IP connect, and strict hostname regex before PowerShell SChannel check.
+  - Replaced regex XML sitemap parsing with `xml.etree.ElementTree` (`parse_sitemap_xml()`), rejecting `<!DOCTYPE`/`<!ENTITY` payloads, enforcing byte cap, stripping comments, decoding `&amp;`/entities, extracting CDATA, and matching namespaced `{*}loc` tags.
+- **Phase 2 — Correctness & Honesty:**
+  - Switched default crawler `User-Agent` to honest `ProspectGrowthAudit/4.0.0 (+https://github.com/DevShopifyWP/prospect-growth-audit)`; browser UA is now opt-in (`--browser-ua`) and recorded in `user_agent_used`.
+  - Added `Crawl-delay` handling, `429`/`503` exponential backoff with jitter, numeric `Retry-After` support, consecutive-`429` circuit breaker, and `stop_reason` reporting in `crawl_site.py`.
+  - Updated `crawl_site.py` `robots.txt` check to match `ProspectGrowthAudit` first before falling back to `*` (RFC 9309) and handled UTF-8 BOM + CRLF.
+  - Switched CI, `CONTRIBUTING.md`, and `README.md` compile checks to `python -m compileall -q scripts tests`.
+  - Hardened `drift_monitor.clean_domain_key()` against `..` / leading-dot path traversal with `is_relative_to()` containment check.
+- **Phase 3 — Testing:**
+  - Added `tests/test_security_v4.py`, BOM/CRLF/tie-break robots tests, `429` backoff/stop tests, `hreflang` reciprocity tests, HTML XSS tests (title, JSON-LD, `javascript:`/`data:`), golden scorecard regression test (`tests/fixtures/scorecard_golden.json`), and single-source version consistency test (`pyproject.toml` == `_version.py` == `CHANGELOG.md`).
+- **Phase 4 — Product Improvements:**
+  - Externalized rubric weights and `rubric_version` into `scoring.json`; `score_audit.py` and `drift_monitor.py` warn on `rubric_version_mismatch`.
+  - Added optional `scripts/psi_check.py` (CrUX/PSI field CWV via user-supplied `PSI_API_KEY`).
+  - Added `scripts/gsc_import.py` (Search Console `Queries.csv`/`Pages.csv` importer for striking-distance pos 8–20 and low-CTR title opportunities).
+  - Added opt-in `--test-ai-bots` live UA access probe to detect CDN/WAF blocks contradicting `robots.txt`.
+  - Added prominent sitemap coverage disclosure (`"Sampled N of M discovered sitemap URLs"`), `hreflang` reciprocity checks, and Shopify vertical playbook (`references/vertical-playbooks.md`).
+- **Phase 5 — Docs & Hygiene:**
+  - Slimmed `SKILL.md` with shortened 2-sentence frontmatter and moved per-mode checklists to `references/modes.md`.
+  - Added `pyproject.toml` (dev-only `ruff`/`mypy`, non-blocking CI lint job), `CODE_OF_CONDUCT.md`, direct Security Advisories link in `SECURITY.md`, synthetic `examples/sample-audit/`, and CAN-SPAM/GDPR/CASL compliance note in `references/cold-email-spec.md`.
 
-## v3.1.0 (2026-12-20)
-- Added **`full` mode** with `scripts/crawl_site.py`: zero-dependency, polite, SSRF-safe site crawler (up to 500 pages) detecting 4xx/5xx, broken/redirecting internal links, missing/duplicate titles & metas, missing/multiple `H1`s, thin pages, orphan sitemap URLs, crawl depth `>3`, invalid JSON-LD, and staging domain leaks.
-- Added **`page` mode** (`page-audit.md`) for in-depth single-URL audits covering technical parity, on-page/E-E-A-T/SXO, AI citability, verified Schema.org, UX/CRO, and prioritized `P0–P3` fixes.
-- Added **`scripts/schema_audit.py`** to validate rendered/raw JSON-LD blocks (including Google's Sept 2023 `HowTo` removal, Aug 2023 `FAQPage` restriction, required/recommended fields, staging/insecure URLs) and generate verified starter `schema-fixes.jsonld` strictly from confirmed live facts.
-- Added **`scripts/render_html_report.py`** zero-dependency single-file HTML report exporter (print-to-PDF ready, XSS-safe).
-- Added **`Bingbot`** (Bing / Copilot) to `robots.txt` AI crawler parsing, **IndexNow** guidance note, **Sept 2025 QRG** E-E-A-T alignment, and **multi-location + citation-tier** Local SEO checklists.
-- Added `P0–P3` Complete Prioritized Master Plan table to `references/audit-template.md` and `--mode full` / `--mode page` support in `scripts/validate_deliverables.py`.
+## v3.2.0 (2026-12-20 16:33 IST — `f85c740`)
+- Fixed silent 15-URL sitemap cap via `collect_sitemap_urls()` and `robots.txt` `Sitemap:` discovery.
+- Upgraded `robots.txt` matcher to RFC 9309 longest-match-wins; `crawl_site.py` enforces `Disallow` and strips boilerplate before thin-page word counts.
+- Connected `site-crawl.json` and `schema-report.json` to `score_audit.py` and `drift_monitor.py` (plus `Bingbot`/`Applebot`).
+- Added `AggregateOffer`, `ProductGroup`/`hasVariant`, URL/`BreadcrumbList` checks to `schema_audit.py`, plus safe links & JSON-LD Copy kit in `render_html_report.py`.
 
-## v3.0.0 (2026-12-20)
-- **Public open-source release** with hardcoded agency branding scrubbed and replaced by `--agency-name` / `AUDIT_AGENCY_NAME`.
-- Added **4 execution modes**: `prospect`, `call`, `weekly`, and `review`.
-- Added `scripts/drift_monitor.py` for baseline snapshots and `CRITICAL` / `WARNING` / `INFO` regression diffs.
-- Added `scripts/score_audit.py` deterministic Evidence-Based Audit Health Rubric (`0–100`, unverified excluded from denominator, coverage reported, training-bot blocks neutral, legacy preflight safe).
-- Upgraded `scripts/preflight_check.py` with SSRF guards, 4-variant redirect matrix, recursive `<sitemapindex>` + suspicious URL flags, TLS expiry & Windows SChannel `PartialChain` check, AI crawler matrix (`Googlebot`/`Google-Extended`, `Applebot`/`Applebot-Extended`, training vs. live search), `hreflang`, raw-schema notice, and baseline fingerprint hash.
-- Upgraded `scripts/validate_deliverables.py` with `--mode`, `--dir`, `schema-fixes.jsonld`, `scorecard.json`, `call-summary.md`, `reply-notes.md`, negation-aware anti-myth lint, email deliverability gates, and AI-writing-tell warnings.
-- Added `references/ux-cro-probe.md`, `references/vertical-playbooks.md` (SaaS, Publishing, E-Commerce, Local, Multilingual), and `references/schema-playbook.md`.
-- Added full `unittest` suite and GitHub Actions CI workflow (Linux & Windows, Python 3.11–3.13).
+## v3.1.0 (2026-12-20 16:00 IST — `ef4c66c`)
+- Added `full` mode (`scripts/crawl_site.py`), `page` mode (`page-audit.md`), `scripts/schema_audit.py`, and `scripts/render_html_report.py`.
+- Added `Bingbot`, IndexNow note, Sept 2025 QRG baseline, and multi-location/citation-tier Local SEO checklists.
+
+## v3.0.0 (2026-12-20 14:46 IST — `64f1350`)
+- Initial public open-source release with `prospect`, `call`, `weekly`, and `review` modes, `drift_monitor.py`, `score_audit.py`, and configurable `--agency-name`.

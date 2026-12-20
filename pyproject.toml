@@ -1,0 +1,28 @@
+[project]
+name = "prospect-growth-audit"
+version = "4.0.0"
+description = "Zero-dependency agent skill for technical SEO, AI search readiness, Schema.org JSON-LD, UI/UX, WCAG 2.2 AA, and CRO audits with weekly drift monitoring and honest scoring."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.6.0",
+  "mypy>=1.11.0",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = true

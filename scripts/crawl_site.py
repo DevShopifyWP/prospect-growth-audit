@@ -4,19 +4,17 @@
 import argparse
 import collections
 import json
+import random
 import re
-import ssl
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from pathlib import Path
 
-# Reuse SSRF & robots helpers from sibling preflight_check.py
+# Reuse SSRF-safe safe_open & RFC 9309 robots helpers from sibling preflight_check.py
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import preflight_check as pc  # noqa: E402
 
@@ -28,11 +26,6 @@ SKIP_EXTENSIONS = (
 BOILERPLATE_TAGS = {"nav", "header", "footer", "aside", "noscript", "svg"}
 UNSAFE_QUERY_HINTS = ("add-to-cart=", "remove_item=", "logout", "wp-login", "wc-ajax=")
 UTILITY_PATH_RE = re.compile(r"/(cart|checkout|my-account|privacy|terms|cookie|wp-admin|wp-login)/?", re.I)
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 class _PageParser(HTMLParser):
@@ -51,6 +44,7 @@ class _PageParser(HTMLParser):
         self.meta_robots: str | None = None
         self.canonical: str | None = None
         self.hreflang_count = 0
+        self.hreflang_pairs: list[tuple[str, str]] = []
         self.links: list[str] = []
         self.img_count = 0
         self.img_missing_alt = 0
@@ -89,8 +83,10 @@ class _PageParser(HTMLParser):
             rel = a.get("rel", "").lower().split()
             if "canonical" in rel and self.canonical is None:
                 self.canonical = a.get("href", "").strip() or None
-            if "alternate" in rel and a.get("hreflang"):
+            attr_hl = a.get("hreflang", "").strip()
+            if "alternate" in rel and attr_hl:
                 self.hreflang_count += 1
+                self.hreflang_pairs.append((attr_hl.lower(), a.get("href", "").strip()))
         elif t == "a":
             href = a.get("href", "").strip()
             if href and not href.startswith(("#", "mailto:", "tel:", "javascript:")):
@@ -185,32 +181,51 @@ def _extract_schema_info(chunks: list[str]) -> tuple[list[str], int, list[str]]:
     return sorted(types), invalid_count, sorted(staging_hits)
 
 
-def fetch_page_single(url: str, timeout: int = 10, max_bytes: int = 250_000) -> dict:
-    ctx = ssl.create_default_context()
-    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=ctx))
-    curr = url
-    hops = 0
-    for _ in range(5):
-        safe, reason = pc.is_safe_public_url(curr)
-        if not safe:
-            return {"url": url, "final_url": curr, "status": None, "redirect_hops": hops, "error": f"unsafe_url:{reason}", "html": "", "content_type": "", "x_robots_tag": None}
-        req = urllib.request.Request(curr, headers={"User-Agent": pc.USER_AGENT})
-        try:
-            with opener.open(req, timeout=timeout) as resp:
-                ctype = resp.headers.get("Content-Type", "")
-                xr = resp.headers.get("X-Robots-Tag")
-                body = resp.read(max_bytes).decode("utf-8", errors="replace") if "html" in ctype.lower() or not ctype else ""
-                return {"url": url, "final_url": curr, "status": resp.getcode(), "redirect_hops": hops, "content_type": ctype, "x_robots_tag": xr, "html": body}
-        except urllib.error.HTTPError as e:
-            loc = e.headers.get("Location") if e.headers else None
-            if e.code in (301, 302, 303, 307, 308) and loc:
-                curr = urllib.parse.urljoin(curr, loc)
-                hops += 1
-                continue
-            return {"url": url, "final_url": curr, "status": e.code, "redirect_hops": hops, "content_type": e.headers.get("Content-Type", "") if e.headers else "", "x_robots_tag": e.headers.get("X-Robots-Tag") if e.headers else None, "html": ""}
-        except Exception as e:
-            return {"url": url, "final_url": curr, "status": None, "redirect_hops": hops, "error": str(e), "html": "", "content_type": "", "x_robots_tag": None}
-    return {"url": url, "final_url": curr, "status": None, "redirect_hops": hops, "error": "max_redirects", "html": "", "content_type": "", "x_robots_tag": None}
+def _parse_retry_after(val: str | None) -> float | None:
+    if not val:
+        return None
+    try:
+        secs = float(val.strip())
+        return max(0.0, min(secs, 30.0))
+    except ValueError:
+        return None
+
+
+def fetch_page_single(
+    url: str,
+    timeout: int = 10,
+    max_bytes: int = 250_000,
+    user_agent: str | None = None,
+    max_retries: int = 2,
+) -> dict:
+    """Delegate exclusively to preflight_check.safe_open with polite 429/503 Retry-After backoff."""
+    ua = user_agent or pc.DEFAULT_USER_AGENT
+    last_res: dict = {}
+    for attempt in range(max_retries + 1):
+        res = pc.safe_open(url, max_bytes=max_bytes, timeout=timeout, max_hops=5, user_agent=ua)
+        last_res = res
+        status = res.get("status")
+        if status in (429, 503) and attempt < max_retries:
+            hdrs_low = {k.lower(): v for k, v in (res.get("headers") or {}).items()}
+            ra = _parse_retry_after(hdrs_low.get("retry-after"))
+            sleep_s = ra if ra is not None else min(10.0, (0.5 * (2 ** attempt)) + random.uniform(0.0, 0.25))
+            time.sleep(sleep_s)
+            continue
+        break
+    hdrs_low = {k.lower(): v for k, v in (last_res.get("headers") or {}).items()}
+    ctype = last_res.get("content_type", "")
+    is_html = "html" in ctype.lower() or not ctype
+    return {
+        "url": url,
+        "final_url": last_res.get("final_url", url),
+        "status": last_res.get("status"),
+        "redirect_hops": last_res.get("redirect_count", 0),
+        "content_type": ctype,
+        "x_robots_tag": hdrs_low.get("x-robots-tag"),
+        "error": last_res.get("error"),
+        "html": last_res.get("body", "") if (last_res.get("ok") and is_html) else "",
+        "user_agent_used": last_res.get("user_agent_used", ua),
+    }
 
 
 def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
@@ -231,6 +246,7 @@ def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
         "canonical_resolved": None,
         "html_lang": None,
         "hreflang_count": 0,
+        "hreflang_entries": [],
         "h1_count": 0,
         "h1_first": None,
         "word_count": 0,
@@ -268,6 +284,12 @@ def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
             seen_out.add(abs_url)
             outlinks.append(abs_url)
 
+    resolved_hreflang = [
+        {"lang": lang, "url": canonicalize_crawl_url(urllib.parse.urljoin(final_u, href))}
+        for lang, href in p.hreflang_pairs
+        if href
+    ]
+
     record.update({
         "title": title,
         "title_length": len(title) if title else 0,
@@ -278,6 +300,7 @@ def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
         "canonical_resolved": resolved_canonical,
         "html_lang": p.html_lang,
         "hreflang_count": p.hreflang_count,
+        "hreflang_entries": resolved_hreflang,
         "h1_count": p.h1_count,
         "h1_first": h1_first,
         "word_count": words,
@@ -300,6 +323,9 @@ def build_site_report(
     hit_cap: bool,
     robots_blocked_sitemap: list[str] | None = None,
     skipped_by_robots: int = 0,
+    stop_reason: str = "completed",
+    effective_delay: float = 0.0,
+    user_agent_used: str = "",
 ) -> dict:
     by_url = {pg["url"]: pg for pg in pages}
     inlink_counts: dict[str, int] = collections.Counter()
@@ -375,6 +401,32 @@ def build_site_report(
     dup_h1 = [{"h1": k, "urls": v} for k, v in h1s.items() if len(v) > 1]
     orphan_sitemap = sorted(u for u in sitemap_urls if inlink_counts.get(u, 0) == 0 and u.rstrip("/") != start_url.rstrip("/"))
 
+    # hreflang reciprocity checks across crawled pages
+    hreflang_map: dict[str, set[str]] = {
+        canonicalize_crawl_url(pg.get("final_url", pg["url"])).rstrip("/"): {e["url"].rstrip("/") for e in pg.get("hreflang_entries", [])}
+        for pg in pages
+        if pg.get("hreflang_entries")
+    }
+    hreflang_missing_return: list[dict] = []
+    hreflang_missing_self: list[str] = []
+    hreflang_missing_x_default: list[str] = []
+    for pg in pages:
+        entries = pg.get("hreflang_entries") or []
+        if not entries:
+            continue
+        self_norm = canonicalize_crawl_url(pg.get("final_url", pg["url"])).rstrip("/")
+        targets = {e["url"].rstrip("/") for e in entries}
+        langs = {e["lang"] for e in entries}
+        if self_norm not in targets:
+            hreflang_missing_self.append(pg["url"])
+        if "x-default" not in langs:
+            hreflang_missing_x_default.append(pg["url"])
+        for tgt in sorted(targets):
+            if tgt == self_norm or tgt not in hreflang_map:
+                continue
+            if self_norm not in hreflang_map[tgt]:
+                hreflang_missing_return.append({"from": pg["url"], "to": tgt})
+
     issues = {
         "error_pages_4xx_5xx": error_pages,
         "broken_internal_links": broken_links[:100],
@@ -393,6 +445,9 @@ def build_site_report(
         "missing_canonical": missing_canonical,
         "non_self_canonicals": non_self_canonical,
         "missing_html_lang": missing_lang_pages,
+        "hreflang_missing_return_tags": hreflang_missing_return[:100],
+        "hreflang_missing_self_reference": hreflang_missing_self[:100],
+        "hreflang_missing_x_default": hreflang_missing_x_default[:100],
         "orphan_sitemap_urls": orphan_sitemap[:100],
         "deep_pages_over_3_clicks": deep_pages,
         "invalid_json_ld_pages": invalid_schema_pages,
@@ -400,13 +455,25 @@ def build_site_report(
         "pages_with_missing_img_alt": missing_alt_pages,
     }
 
+    sm_crawled = sum(1 for u in sitemap_urls if u in by_url)
+    sm_total = len(sitemap_urls)
+    if sm_total > 0:
+        coverage_disclosure = f"Sampled {sm_crawled} of {sm_total} discovered sitemap URLs (pages crawled: {len(pages)}, cap reached: {hit_cap})."
+    else:
+        coverage_disclosure = f"Crawled {len(pages)} discovered page(s); no sitemap URLs seeded (cap reached: {hit_cap})."
+
     summary = {
         "start_url": start_url,
         "pages_crawled": len(pages),
+        "sitemap_urls_crawled": sm_crawled,
+        "sitemap_urls_discovered": sm_total,
+        "coverage_disclosure": coverage_disclosure,
         "skipped_by_robots": skipped_by_robots,
-        "sitemap_urls_discovered": len(sitemap_urls),
         "max_pages_cap": max_pages,
         "crawl_hit_cap": hit_cap,
+        "stop_reason": stop_reason,
+        "effective_delay_sec": effective_delay,
+        "user_agent_used": user_agent_used or pc.DEFAULT_USER_AGENT,
         "issue_counts": {k: len(v) for k, v in issues.items()},
     }
     return {"summary": summary, "issues": issues, "pages": pages}
@@ -418,8 +485,10 @@ def render_markdown(report: dict) -> str:
     lines = [
         f"# Full-Site Crawl Summary: {s['start_url']}",
         "",
-        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, cap reached: `{s['crawl_hit_cap']}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`)",
-        f"- **Sitemap URLs Discovered:** `{s['sitemap_urls_discovered']}`",
+        f"> **Coverage:** {s.get('coverage_disclosure', '')}",
+        "",
+        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, stop reason: `{s.get('stop_reason', 'completed')}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`)",
+        f"- **User-Agent Used:** `{s.get('user_agent_used', pc.DEFAULT_USER_AGENT)}` (effective delay: `{s.get('effective_delay_sec', 0)}s`)",
         "",
         "| Check | Count |",
         "| :--- | :--- |",
@@ -442,6 +511,9 @@ def render_markdown(report: dict) -> str:
         ("missing_canonical", "Indexable pages missing canonical"),
         ("non_self_canonicals", "Non-self canonicals (resolved)"),
         ("missing_html_lang", "Missing `<html lang>`"),
+        ("hreflang_missing_return_tags", "`hreflang` missing return tags"),
+        ("hreflang_missing_self_reference", "`hreflang` missing self-reference"),
+        ("hreflang_missing_x_default", "`hreflang` missing `x-default`"),
         ("orphan_sitemap_urls", "Orphan sitemap URLs (0 inlinks found)"),
         ("deep_pages_over_3_clicks", "Pages `>3` clicks from home"),
         ("invalid_json_ld_pages", "Invalid JSON-LD blocks"),
@@ -456,7 +528,19 @@ def render_markdown(report: dict) -> str:
     return "\n".join(lines)
 
 
-def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: float = 0.15, seed_urls: list[str] | None = None, respect_sitemap: bool = True, respect_robots: bool = True) -> dict:
+def crawl_site(
+    start_url: str,
+    max_pages: int = 150,
+    workers: int = 4,
+    delay: float = 0.15,
+    seed_urls: list[str] | None = None,
+    respect_sitemap: bool = True,
+    respect_robots: bool = True,
+    user_agent: str | None = None,
+    max_consecutive_429: int = 5,
+    max_retries: int = 2,
+) -> dict:
+    ua = user_agent or pc.DEFAULT_USER_AGENT
     start_url = canonicalize_crawl_url(pc.normalize_url(start_url))
     parsed_start = urllib.parse.urlparse(start_url)
     origin = f"{parsed_start.scheme}://{parsed_start.netloc}"
@@ -465,11 +549,15 @@ def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: fl
 
     robots_groups: list[dict] = []
     declared_sitemaps: list[str] = []
-    rb_res = pc.fetch_text(f"{origin}/robots.txt")
+    robots_delay: float | None = None
+    rb_res = pc.fetch_text(f"{origin}/robots.txt", user_agent=ua)
     if rb_res.get("status") == 200 and rb_res.get("content"):
         rb_parsed = pc.parse_robots(rb_res["content"])
         robots_groups = rb_parsed.get("groups") or []
         declared_sitemaps = rb_parsed.get("sitemaps_declared") or []
+        robots_delay = pc.get_robots_crawl_delay(robots_groups, pc.BOT_PRODUCT_TOKEN)
+
+    effective_delay = max(delay, min(robots_delay, 10.0)) if (respect_robots and robots_delay is not None) else delay
 
     sitemap_urls: set[str] = set()
     if respect_sitemap:
@@ -494,7 +582,7 @@ def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: fl
             return True
         p = urllib.parse.urlparse(u)
         target_path = (p.path or "/") + (f"?{p.query}" if p.query else "")
-        return pc.robots_match_allows(robots_groups, "*", target_path)
+        return pc.robots_match_allows(robots_groups, pc.BOT_PRODUCT_TOKEN, target_path)
 
     def enqueue(u: str, depth: int, from_sitemap: bool = False) -> None:
         nonlocal skipped_by_robots
@@ -521,18 +609,20 @@ def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: fl
     last_req = [0.0]
 
     def worker_fetch(url: str, depth: int) -> dict:
-        if delay > 0:
+        if effective_delay > 0:
             with lock:
-                wait = delay - (time.monotonic() - last_req[0])
+                wait = effective_delay - (time.monotonic() - last_req[0])
                 if wait > 0:
                     time.sleep(wait)
                 last_req[0] = time.monotonic()
-        fetched = fetch_page_single(url)
+        fetched = fetch_page_single(url, user_agent=ua, max_retries=max_retries)
         rec = analyze_page(url, fetched, base_host)
         rec["depth"] = depth
         return rec
 
     hit_cap = False
+    stop_reason = "completed"
+    consecutive_429 = 0
     while queue and len(pages) < max_pages:
         batch_size = min(workers, max_pages - len(pages), len(queue))
         batch = [queue.popleft() for _ in range(batch_size)]
@@ -541,11 +631,19 @@ def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: fl
             for fut in as_completed(futures):
                 rec = fut.result()
                 pages.append(rec)
+                if rec.get("status") == 429:
+                    consecutive_429 += 1
+                else:
+                    consecutive_429 = 0
                 for out_u in rec.get("outlinks", []):
                     enqueue(out_u, rec["depth"] + 1)
+        if consecutive_429 >= max_consecutive_429:
+            stop_reason = "stopped_after_consecutive_429"
+            break
 
-    if queue and len(pages) >= max_pages:
+    if stop_reason == "completed" and queue and len(pages) >= max_pages:
         hit_cap = True
+        stop_reason = "max_pages_reached"
 
     return build_site_report(
         pages,
@@ -555,6 +653,9 @@ def crawl_site(start_url: str, max_pages: int = 150, workers: int = 4, delay: fl
         hit_cap,
         robots_blocked_sitemap=robots_blocked_sitemap,
         skipped_by_robots=skipped_by_robots,
+        stop_reason=stop_reason,
+        effective_delay=effective_delay,
+        user_agent_used=ua,
     )
 
 

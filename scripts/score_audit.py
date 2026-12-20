@@ -7,30 +7,47 @@ import sys
 from pathlib import Path
 
 
-PILLAR_WEIGHTS = {
-    "technical_crawl": 0.20,
-    "performance_cwv": 0.15,
-    "onpage_content": 0.15,
-    "structured_data": 0.15,
-    "ai_search_readiness": 0.15,
-    "ux_accessibility_cro": 0.20,
-}
+def _load_scoring_config() -> dict:
+    cfg_path = Path(__file__).resolve().parent.parent / "scoring.json"
+    if cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "pillar_weights" in data:
+                return data
+        except Exception:
+            pass
+    return {
+        "rubric_version": "1.0.0",
+        "pillar_weights": {
+            "technical_crawl": 0.20,
+            "performance_cwv": 0.15,
+            "onpage_content": 0.15,
+            "structured_data": 0.15,
+            "ai_search_readiness": 0.15,
+            "ux_accessibility_cro": 0.20,
+        },
+        "pillar_labels": {
+            "technical_crawl": "Technical & Crawl",
+            "performance_cwv": "Performance & CWV (Lab)",
+            "onpage_content": "On-Page & Content",
+            "structured_data": "Structured Data & Schema",
+            "ai_search_readiness": "AI Search Access & Readiness",
+            "ux_accessibility_cro": "UI/UX, Accessibility & CRO",
+        },
+        "status_scores": {"pass": 1.0, "warn": 0.5, "fail": 0.0},
+        "rubric_disclaimer": (
+            "Evidence-based Audit Health Rubric computed strictly from measured checklist items "
+            "(unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction."
+        ),
+    }
 
-PILLAR_LABELS = {
-    "technical_crawl": "Technical & Crawl",
-    "performance_cwv": "Performance & CWV (Lab)",
-    "onpage_content": "On-Page & Content",
-    "structured_data": "Structured Data & Schema",
-    "ai_search_readiness": "AI Search Access & Readiness",
-    "ux_accessibility_cro": "UI/UX, Accessibility & CRO",
-}
 
-STATUS_SCORE = {"pass": 1.0, "warn": 0.5, "fail": 0.0}
-
-RUBRIC_DISCLAIMER = (
-    "Evidence-based Audit Health Rubric computed strictly from measured checklist items "
-    "(unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction."
-)
+_SCORING_CFG = _load_scoring_config()
+RUBRIC_VERSION: str = str(_SCORING_CFG.get("rubric_version", "1.0.0"))
+PILLAR_WEIGHTS: dict[str, float] = _SCORING_CFG["pillar_weights"]
+PILLAR_LABELS: dict[str, str] = _SCORING_CFG["pillar_labels"]
+STATUS_SCORE: dict[str, float] = _SCORING_CFG["status_scores"]
+RUBRIC_DISCLAIMER: str = _SCORING_CFG["rubric_disclaimer"]
 
 
 def grade_band(score: float | None) -> str:
@@ -329,7 +346,13 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
 
     overall = round(weighted_sum / active_weight_total, 1) if active_weight_total > 0 else None
     delta = None
+    warnings: list[str] = []
     if previous and isinstance(previous.get("overall_score"), (int, float)) and overall is not None:
+        prev_rv = previous.get("rubric_version")
+        if prev_rv and prev_rv != RUBRIC_VERSION:
+            warnings.append(
+                f"Rubric version mismatch (previous={prev_rv}, current={RUBRIC_VERSION}); score delta may not be directly comparable."
+            )
         delta = round(overall - previous["overall_score"], 1)
 
     top_fixes = []
@@ -348,9 +371,11 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
 
     return {
         "domain": domain,
+        "rubric_version": RUBRIC_VERSION,
         "overall_score": overall,
         "grade": grade_band(overall),
         "delta_vs_previous": delta,
+        "warnings": warnings,
         "measured_checks": measured_total,
         "total_checks": total_items,
         "coverage": f"{measured_total}/{total_items} checks measured",

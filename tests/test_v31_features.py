@@ -82,7 +82,7 @@ class TestCrawlSite(unittest.TestCase):
     def test_full_site_crawl_detects_all_core_issues(self):
         env_clean = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         env_clean["NO_PROXY"] = "127.0.0.1,localhost"
-        with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(pc, "is_safe_public_url", return_value=(True, None)):
+        with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(pc, "resolve_and_validate_host", return_value=(True, "127.0.0.1", None, self.port)):
             report = cs.crawl_site(f"http://127.0.0.1:{self.port}/", max_pages=30, workers=2, delay=0.0)
         ic = report["summary"]["issue_counts"]
         self.assertGreaterEqual(ic["error_pages_4xx_5xx"], 1)

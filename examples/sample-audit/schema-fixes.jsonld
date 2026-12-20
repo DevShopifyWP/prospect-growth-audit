@@ -1,0 +1,31 @@
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "name": "Acme Demo Co",
+      "url": "https://acme-example.invalid/",
+      "logo": "https://acme-example.invalid/logo.png"
+    },
+    {
+      "@type": "Product",
+      "name": "Acme Trail Widget",
+      "image": "https://acme-example.invalid/widget.webp",
+      "brand": { "@type": "Brand", "name": "Acme Demo Co" },
+      "offers": {
+        "@type": "Offer",
+        "url": "https://acme-example.invalid/products/trail-widget",
+        "priceCurrency": "USD",
+        "price": "199.00",
+        "availability": "https://schema.org/InStock"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://acme-example.invalid/" },
+        { "@type": "ListItem", "position": 2, "name": "Products", "item": "https://acme-example.invalid/products/" }
+      ]
+    }
+  ]
+}

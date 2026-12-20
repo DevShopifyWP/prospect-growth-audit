@@ -29,6 +29,13 @@ Load **only** the vertical section(s) matching the audited website during `revie
 - **Merchant Policy Precedence (2026-2027):** Visible `Shipping & Returns` pages linked from footer, product pages, cart, and checkout MUST match structured data: `Organization` (`hasMerchantReturnPolicy`, `hasShippingService`) baseline, `Offer`-level overrides (`OfferShippingDetails`, `MerchantReturnPolicy`), superseded by GMC and Search Console *Shipping and returns* settings.
 - **Technical & Schema:** Verify rendered-DOM `Product` + `Offer` (price, currency, availability, valid SKU/brand); check product images (`WebP`, `alt` text, dimensions, no giant multi-MB PNGs).
 
+### Shopify-Specific Checklist *(When Shopify Storefront Detected)*
+- **Duplicate `/collections/*/products/*` URLs:** Confirm internal links point to canonical `/products/<handle>` URLs (or theme strips `within: collection`), and verify `<link rel="canonical">` resolves cleanly to `/products/<handle>`.
+- **Faceted-Nav & Filter Parameters:** Audit `?filter.*`, `?sort_by=`, `?page=`, and `/collections/*/tag` URLs for crawl bloat and canonical handling.
+- **Variant Schema (`ProductGroup`):** Multi-color/size products should emit `ProductGroup` + `hasVariant` (with accurate `Offer` price/availability per variant) rather than flat duplicate single-variant markup.
+- **Theme & App Script Bloat:** Check leftover app embeds, duplicate tracking pixels, oversized hero video/Liquid sections, and third-party scripts degrading `INP` and `LCP`.
+- **Liquid-Rendered vs. App-Injected JSON-LD:** Inspect rendered DOM for duplicate conflicting `Product` schema (e.g., native theme Liquid JSON-LD **plus** a review/SEO app injecting a second block with mismatched prices or `aggregateRating`).
+
 ---
 
 ## 4. Local Business Add-On *(Only When Geography-Dependent)*

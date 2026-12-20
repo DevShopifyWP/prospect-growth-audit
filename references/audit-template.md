@@ -16,7 +16,7 @@
 (Omit conditional subsections in Section 8 only if irrelevant to the business.)
 
 ### 1. Executive Summary
-- **Audit Health Scorecard** (from `scorecard.json`): compact table showing Overall Rubric Score (`X / 100`, Grade, optional delta vs. previous audit), exact **Measurement Coverage** (`X/Y checks measured — unverified checks excluded from denominator`), and the 6 pillar scores. Include the 1-line rubric disclaimer (*not a Google ranking score or predicted AI citation rate*).
+- **Audit Health Scorecard** (from `scorecard.json`): compact table showing Overall Rubric Score (`X / 100`, Grade, `rubric_version`, optional delta vs. previous audit), exact **Measurement Coverage** (`X/Y checks measured — unverified checks excluded from denominator`), **Sitemap Coverage Disclosure** (*"Sampled N of M discovered sitemap URLs"* when crawled), and the 6 pillar scores. Include the 1-line rubric disclaimer (*not a Google ranking score or predicted AI citation rate*).
 - 1 concise paragraph naming the single biggest commercial obstacle and the highest-leverage opportunity.
 - Compact **Top 5 Priority Table** (`#`, `Finding`, `Business Impact`, `Effort`, `Priority`).
 

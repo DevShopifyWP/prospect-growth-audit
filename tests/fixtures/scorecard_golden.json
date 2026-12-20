@@ -1,0 +1,56 @@
+{
+  "rubric_version": "1.0.0",
+  "overall_score": 100.0,
+  "grade": "A",
+  "coverage": "16/24 checks measured",
+  "pillars": {
+    "technical_crawl": {
+      "label": "Technical & Crawl",
+      "weight_pct": 20,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 7,
+      "total_checks": 7
+    },
+    "performance_cwv": {
+      "label": "Performance & CWV (Lab)",
+      "weight_pct": 15,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 1,
+      "total_checks": 3
+    },
+    "onpage_content": {
+      "label": "On-Page & Content",
+      "weight_pct": 15,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 4,
+      "total_checks": 5
+    },
+    "structured_data": {
+      "label": "Structured Data & Schema",
+      "weight_pct": 15,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 1,
+      "total_checks": 2
+    },
+    "ai_search_readiness": {
+      "label": "AI Search Access & Readiness",
+      "weight_pct": 15,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 2,
+      "total_checks": 3
+    },
+    "ux_accessibility_cro": {
+      "label": "UI/UX, Accessibility & CRO",
+      "weight_pct": 20,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 1,
+      "total_checks": 4
+    }
+  }
+}

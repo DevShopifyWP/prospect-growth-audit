@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Acme Demo Co — Audit Report (Synthetic Example)</title>
+<style>
+  :root { --bg:#f8fafc; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --accent:#0f766e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  .wrap { max-width:1040px; margin:0 auto; padding:28px 20px 60px; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:20px; border-bottom:2px solid var(--line); padding-bottom:14px; }
+  header h1 { margin:0; font-size:1.5rem; }
+  .print-btn,.copy-btn { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  .copy-btn { padding:5px 11px; font-size:.82rem; }
+  .kit-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  a { color:var(--accent); text-decoration:underline; }
+  .hero,.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px; margin-bottom:18px; }
+  .score-box { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; margin-bottom:16px; }
+  .score-num { font-size:2.6rem; font-weight:800; color:var(--accent); }
+  .score-sub { color:var(--muted); font-weight:600; }
+  .delta { background:#ecfdf5; color:#065f46; padding:2px 8px; border-radius:999px; font-size:.82rem; margin-left:6px; }
+  .pillars { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
+  .pillar { border:1px solid var(--line); border-radius:8px; padding:12px; background:#fcfdff; }
+  .p-label { font-size:.82rem; color:var(--muted); font-weight:600; }
+  .p-val { font-size:1.15rem; font-weight:700; margin:4px 0; }
+  .p-meta { font-size:.78rem; color:var(--muted); }
+  .badge { background:#e2e8f0; color:#0f172a; border-radius:6px; padding:1px 6px; font-size:.78rem; }
+  .disclaimer { font-size:.82rem; color:var(--muted); margin:12px 0 0; font-style:italic; }
+  .sec-tag { display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); margin-bottom:6px; }
+  .table-wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; margin:12px 0; font-size:.9rem; }
+  th,td { border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
+  th { background:#f1f5f9; }
+  code { background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:.88em; }
+  pre { background:#0f172a; color:#f8fafc; padding:12px; border-radius:8px; overflow-x:auto; }
+  pre code { background:transparent; color:inherit; padding:0; }
+  @media print { .print-btn,.copy-btn { display:none; } body { background:#fff; } .hero,.card { break-inside:avoid; box-shadow:none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>Acme Demo Co — Audit Report (Synthetic Example)</h1><button class="print-btn" onclick="window.print()">Print / Save PDF</button></header>
+  <section class="hero"><div class="score-box"><div class="score-num">74.2</div><div class="score-sub">Grade C · 19/25 checks measured <span class="delta">+4.5 vs prev</span></div></div><div class="pillars"><div class="pillar"><div class="p-label">Technical &amp; Crawl</div><div class="p-val">82.0/100 <span class="badge">B</span></div><div class="p-meta">7/7 measured · 20% weight</div></div><div class="pillar"><div class="p-label">Performance &amp; CWV (Lab)</div><div class="p-val">50.0/100 <span class="badge">F</span></div><div class="p-meta">1/3 measured · 15% weight</div></div><div class="pillar"><div class="p-label">On-Page &amp; Content</div><div class="p-val">70.0/100 <span class="badge">C</span></div><div class="p-meta">4/5 measured · 15% weight</div></div><div class="pillar"><div class="p-label">Structured Data &amp; Schema</div><div class="p-val">65.0/100 <span class="badge">D</span></div><div class="p-meta">2/2 measured · 15% weight</div></div><div class="pillar"><div class="p-label">AI Search Access &amp; Readiness</div><div class="p-val">100.0/100 <span class="badge">A</span></div><div class="p-meta">2/3 measured · 15% weight</div></div><div class="pillar"><div class="p-label">UI/UX, Accessibility &amp; CRO</div><div class="p-val">75.0/100 <span class="badge">C</span></div><div class="p-meta">3/5 measured · 20% weight</div></div></div><p class="disclaimer">Evidence-based Audit Health Rubric computed strictly from measured checklist items (unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction.</p></section>
+  
+  <section class="card"><div class="sec-tag">Verified Fix Kit</div><div class="kit-head"><h2>Schema.org JSON-LD (schema-fixes.jsonld)</h2><button class="copy-btn" type="button" onclick="copySchema(this)">Copy JSON-LD</button></div><pre><code id="schema-kit">{
+  &quot;@context&quot;: &quot;https://schema.org&quot;,
+  &quot;@graph&quot;: [
+    {
+      &quot;@type&quot;: &quot;Organization&quot;,
+      &quot;name&quot;: &quot;Acme Demo Co&quot;,
+      &quot;url&quot;: &quot;https://acme-example.invalid/&quot;,
+      &quot;logo&quot;: &quot;https://acme-example.invalid/logo.png&quot;
+    },
+    {
+      &quot;@type&quot;: &quot;Product&quot;,
+      &quot;name&quot;: &quot;Acme Trail Widget&quot;,
+      &quot;image&quot;: &quot;https://acme-example.invalid/widget.webp&quot;,
+      &quot;brand&quot;: { &quot;@type&quot;: &quot;Brand&quot;, &quot;name&quot;: &quot;Acme Demo Co&quot; },
+      &quot;offers&quot;: {
+        &quot;@type&quot;: &quot;Offer&quot;,
+        &quot;url&quot;: &quot;https://acme-example.invalid/products/trail-widget&quot;,
+        &quot;priceCurrency&quot;: &quot;USD&quot;,
+        &quot;price&quot;: &quot;199.00&quot;,
+        &quot;availability&quot;: &quot;https://schema.org/InStock&quot;
+      }
+    },
+    {
+      &quot;@type&quot;: &quot;BreadcrumbList&quot;,
+      &quot;itemListElement&quot;: [
+        { &quot;@type&quot;: &quot;ListItem&quot;, &quot;position&quot;: 1, &quot;name&quot;: &quot;Home&quot;, &quot;item&quot;: &quot;https://acme-example.invalid/&quot; },
+        { &quot;@type&quot;: &quot;ListItem&quot;, &quot;position&quot;: 2, &quot;name&quot;: &quot;Products&quot;, &quot;item&quot;: &quot;https://acme-example.invalid/products/&quot; }
+      ]
+    }
+  ]
+}</code></pre></section>
+  <section class="card"><div class="sec-tag">Executive First-Call Summary</div><h1>First-Call Summary: acme-example.invalid (Synthetic Demo)</h1>
+<p><strong>Overall Rubric Score:</strong> <strong>74.2 / 100</strong> (Grade <code>C</code>, <code>+4.5</code> vs. previous)</p>
+<p><strong>Measurement Coverage:</strong> <code>19/25 checks measured</code> | <strong>Sitemap Coverage:</strong> Sampled 48 of 48 discovered sitemap URLs</p>
+<h2>Top 5 Fixes</h2>
+<ul>
+<li><strong>[P0] Fix broken checkout CTA link</strong> (<code>/products/trail-widget</code>, Low effort)</li>
+<li><strong>[P1] Enable full-page caching on public templates</strong> (homepage, Medium effort)</li>
+<li><strong>[P1] Add unique meta descriptions on 6 commercial pages</strong> (Low effort)</li>
+<li><strong>[P1] Deploy verified <code>Product</code> + <code>Organization</code> JSON-LD</strong> (<code>schema-fixes.jsonld</code>, Low effort)</li>
+<li><strong>[P2] Expand 3 thin category landing pages (<code>&lt;200</code> main words)</strong> (Medium effort)</li>
+</ul>
+<p><em>Evidence-based Audit Health Rubric computed strictly from measured checklist items. Not a Google ranking score or AI citation prediction.</em></p></section>
+</div>
+<script>
+function copySchema(btn){
+  var el=document.getElementById('schema-kit');
+  if(!el||!navigator.clipboard)return;
+  navigator.clipboard.writeText(el.innerText).then(function(){btn.textContent='Copied';setTimeout(function(){btn.textContent='Copy JSON-LD';},1600);});
+}
+</script>
+</body>
+</html>

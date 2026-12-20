@@ -115,7 +115,7 @@ class TestCrawlSiteV32Fixes(unittest.TestCase):
     def test_uncapped_robots_sitemap_relative_canonical_boilerplate_and_robots_skip(self):
         env_clean = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         env_clean["NO_PROXY"] = "127.0.0.1,localhost"
-        with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(pc, "is_safe_public_url", return_value=(True, None)):
+        with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(pc, "resolve_and_validate_host", return_value=(True, "127.0.0.1", None, self.port)):
             # Verify compact sample_urls stays <=15 while collect_sitemap_urls gets all 22
             full_sm = pc.collect_sitemap_urls(f"http://127.0.0.1:{self.port}/custom-map.xml")
             self.assertEqual(len(full_sm["all_urls"]), 22)

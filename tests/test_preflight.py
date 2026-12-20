@@ -203,7 +203,7 @@ class TestLocalMockHTTPIntegration(unittest.TestCase):
     def test_redirect_trace_and_sitemap_index_recursion(self):
         env_clean = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         env_clean["NO_PROXY"] = "127.0.0.1,localhost"
-        with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(pc, "is_safe_public_url", return_value=(True, None)):
+        with mock.patch.dict(os.environ, env_clean, clear=True), mock.patch.object(pc, "resolve_and_validate_host", return_value=(True, "127.0.0.1", None, self.port)):
             tr = pc.trace_redirects(f"http://127.0.0.1:{self.port}/old", capture_body_bytes=4096)
             self.assertEqual(tr["final_status"], 200)
             self.assertEqual(tr["redirect_count"], 1)

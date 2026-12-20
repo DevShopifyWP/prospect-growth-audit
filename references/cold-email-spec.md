@@ -7,7 +7,16 @@ Write both ONLY AFTER completing Deliverable A (`client-audit.md`). Anchor every
 ## Deliverable B: First-Contact Cold Email (`cold-email.md`)
 
 ### Absolute Constraints (Validated Automatically)
-- **Zero Agency Pitch**: NEVER mention your agency name (configure via `--agency-name` or `AUDIT_AGENCY_NAME` in `validate_deliverables.py`), company background, list of services, portfolio links, credentials, or SEO retainers. Never ask for a calendar meeting or include booking links in Email 1.
+- **Zero Agency Pitch**: NEVER pitch your company background, list of services, portfolio links, credentials, or SEO retainers in Email 1, and never include calendar booking links. Passing `--agency-name` / `AUDIT_AGENCY_NAME` to `validate_deliverables.py` is **opt-in** so you can avoid accidental sales pitches without breaking legal sender-identification requirements (see Compliance Note below).
+
+## Compliance Note (Not Legal Advice — Review With Qualified Counsel)
+Cold commercial email laws vary by jurisdiction (**CAN-SPAM** in the US, **GDPR / ePrivacy** in the EU/UK, **CASL** in Canada). Depending on where you and the recipient operate, you may be legally required to include:
+- Accurate sender identity (legal/business name and valid `From` header)
+- A valid physical postal address (required under CAN-SPAM)
+- A clear, working opt-out / unsubscribe mechanism (honored promptly)
+- Lawful basis / consent where applicable (especially GDPR and CASL)
+
+If you use `--agency-name` to block agency pitches inside the email *body*, verify your signature/footer still satisfies applicable law before sending. Have a qualified legal reviewer approve your outreach template.
 - **2027 Inbox Deliverability Hygiene**: Plain text only. **Zero URLs or hyperlinks** (`http://`, `https://`, markdown links — bare domain mentions like `example.com` in prose are fine). Zero attachments. Zero tracking pixels. No fake `Re:`/`Fwd:` subject prefixes. No `!` or `$` spam triggers in the subject line.
 - **Word Count**: Strictly **70 to 105 words** (email body only, excluding Subject line).
 - **Formatting**: Zero em dashes. Zero emojis. Zero bullet lists. Zero unexpected brackets (only `[Name]` / `[First Name]` if sender/recipient name is unknown).
