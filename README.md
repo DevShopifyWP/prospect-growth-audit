@@ -95,8 +95,9 @@ python scripts/crawl_site.py "https://example.com" --max-pages 150 --out audits/
 python scripts/schema_audit.py --input blocks.json --out-report audits/example.com/schema-report.json
 python scripts/schema_audit.py --generate-from verified-facts.json --out-jsonld audits/example.com/schema-fixes.jsonld
 
-# 4. Optional CrUX / PageSpeed Insights field metrics (requires user-supplied API key)
-python scripts/psi_check.py "https://example.com" --api-key "$PSI_API_KEY" --out audits/example.com/psi.json
+# 4. Optional CrUX / PageSpeed Insights field metrics (prefer PSI_API_KEY env var over --api-key)
+export PSI_API_KEY="your-key"
+python scripts/psi_check.py "https://example.com" --out audits/example.com/psi.json
 
 # 5. Optional Search Console CSV export analysis (striking-distance pos 8-20 & low-CTR titles)
 python scripts/gsc_import.py Queries.csv --brand "Example" --out audits/example.com/gsc-insights.json --markdown audits/example.com/gsc-insights.md
@@ -104,10 +105,10 @@ python scripts/gsc_import.py Queries.csv --brand "Example" --out audits/example.
 # 6. Weekly drift baseline & regression diff (supports optional --crawl)
 python scripts/drift_monitor.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --save --markdown audits/example.com/drift-report.md
 
-# 7. Deterministic versioned Audit Health Scorecard (configured in scoring.json)
-python scripts/score_audit.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --schema-report audits/example.com/schema-report.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
+# 7. Deterministic versioned Audit Health Scorecard (configured in scoring.json; pass --psi to include CrUX field CWV)
+python scripts/score_audit.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --schema-report audits/example.com/schema-report.json --psi audits/example.com/psi.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
 
-# 8. Export print-to-PDF single-file HTML report (includes safe links & Copy JSON-LD kit)
+# 8. Export print-to-PDF single-file HTML report (renders gsc-insights.json when present)
 python scripts/render_html_report.py --dir audits/example.com --title "Example.com Complete Audit"
 
 # 9. Mode-aware deliverable & JSON-LD quality gate
@@ -132,6 +133,22 @@ See [`examples/sample-audit/`](examples/sample-audit/) for a completely fictiona
 ## Outreach Compliance Note (Not Legal Advice)
 
 If you use `prospect` mode cold outreach, confirm your template complies with **CAN-SPAM**, **GDPR / ePrivacy**, and **CASL** (accurate sender identity, postal address where required, working opt-out path, lawful basis). `--agency-name` is strictly opt-in — review templates with qualified legal counsel before sending at scale.
+
+## Network vs. Offline Scripts
+
+| Mode | Scripts |
+| :--- | :--- |
+| **Network calls** | `scripts/preflight_check.py`, `scripts/crawl_site.py`, `scripts/psi_check.py` |
+| **Offline (local files only)** | `scripts/score_audit.py`, `scripts/drift_monitor.py`, `scripts/gsc_import.py`, `scripts/schema_audit.py`, `scripts/render_html_report.py`, `scripts/validate_deliverables.py` |
+
+## Upgrading from 3.x / 4.0
+
+- **Honest User-Agent by default:** `preflight_check.py` and `crawl_site.py` send `ProspectGrowthAudit/<version>` by default instead of spoofing a browser. Pass `--browser-ua` to opt in for explicit rendering-parity checks (or `--user-agent` in `crawl_site.py`).
+- **`fetch_text()` and `safe_open()` return shapes:** Both now return `blocked_unsafe` and `user_agent_used` (and `safe_open()` also returns `error_body` on HTTP `>=400` responses).
+- **Rubric version `1.1.0`:** `scoring.json` bumped `rubric_version` from `1.0.0` to `1.1.0`, renamed `Performance & CWV (Lab)` to `Performance & Core Web Vitals`, and added `data_sources` so lab and CrUX field checks are clearly separated. `drift_monitor.py` warns on `rubric_version_mismatch`.
+- **Fail-closed `robots.txt` & sitemap truncation:** `crawl_site.py` stops with `stop_reason: "robots_unreachable"` on `5xx`/unreachable `robots.txt` (RFC 9309), and reports `sitemap_truncated`, `sitemap_child_sitemaps_declared`, and `sitemap_child_sitemaps_read` in `summary`.
+
+---
 
 ## Running Tests
 

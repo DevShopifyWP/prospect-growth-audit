@@ -7,11 +7,11 @@ Load this reference when selecting exact steps and deliverables for a requested 
 2. Run `scripts/crawl_site.py "<URL>" --max-pages 150 --out audits/<domain>-<date>/site-crawl.json --markdown audits/<domain>-<date>/site-crawl-summary.md`.
    - Always surface `summary.coverage_disclosure` (e.g., *"Sampled 150 of 412 sitemap URLs"*) at the top of the report.
 3. Optional data inputs when supplied:
-   - `scripts/psi_check.py "<URL>" --api-key ... --out psi.json` (CrUX field metrics)
-   - `scripts/gsc_import.py "<Queries.csv>" --out gsc-insights.json --markdown gsc-insights.md`
+   - `scripts/psi_check.py "<URL>" --out psi.json` (prefer setting `PSI_API_KEY` env var over `--api-key` for CrUX field metrics)
+   - `scripts/gsc_import.py "<Queries.csv>" --out gsc-insights.json --markdown gsc-insights.md` (rendered automatically in `audit-report.html`)
 4. Run bounded Playwright & Chrome DevTools MCP checks (`references/ux-cro-probe.md` + matching `references/vertical-playbooks.md`).
 5. Audit & generate verified Schema.org JSON-LD via `scripts/schema_audit.py`.
-6. Score via `scripts/score_audit.py` passing `--crawl`, `--schema-report`, and `--checks`.
+6. Score via `scripts/score_audit.py` passing `--crawl`, `--schema-report`, `--psi psi.json` (if run), and `--checks`.
 7. Write `client-audit.md` (with `P0–P3` Master Plan), export `audit-report.html` via `scripts/render_html_report.py`, and validate via `scripts/validate_deliverables.py --mode full`.
 
 ## 2. `page` — In-Depth Single-URL Audit
@@ -39,6 +39,6 @@ Load this reference when selecting exact steps and deliverables for a requested 
 4. Update `scorecard.json` (pass `--previous` to check `rubric_version` & delta), write concise `weekly-delta.md`, validate with `--mode weekly`.
 
 ## 6. `review` — In-House Pre-Review (SaaS, Publishing, E-Commerce, Shopify)
-1. Run `preflight_check.py` (+ optional `crawl_site.py`, `psi_check.py`, `gsc_import.py`).
+1. Run `preflight_check.py` (+ optional `crawl_site.py`, `psi_check.py --out psi.json` with `PSI_API_KEY` env var preferred over `--api-key`, and `gsc_import.py --out gsc-insights.json`).
 2. Load matching vertical in `references/vertical-playbooks.md` + `references/ux-cro-probe.md`.
-3. Audit/generate `schema-fixes.jsonld`, run `score_audit.py`, write `client-audit.md` (skipping cold outreach), and validate with `--mode review`.
+3. Audit/generate `schema-fixes.jsonld`, run `score_audit.py` (passing `--psi psi.json` if run), write `client-audit.md` (skipping cold outreach), and validate with `--mode review`.

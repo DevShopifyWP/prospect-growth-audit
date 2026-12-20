@@ -146,6 +146,25 @@ class TestHTMLReportAndV31Modes(unittest.TestCase):
         self.assertNotIn("<img src=x onerror=alert(1)>", html_out)
         self.assertIn("Print / Save PDF", html_out)
         self.assertIn("Full-Site Crawl Snapshot", html_out)
+        self.assertNotIn("Search Console opportunities", html_out)
+
+    def test_html_report_escapes_gsc_xss_payloads(self):
+        payload = '<script>alert("x")</script> \'quoted\' | pipe'
+        gsc = {
+            "warnings": ['warn <img src=x onerror="bad()">'],
+            "striking_distance_pos_8_20": [
+                {"item": payload, "impressions": 400, "clicks": 12, "ctr_pct": 3.0, "position": 11.2}
+            ],
+            "low_ctr_opportunities": [
+                {"item": payload, "impressions": 900, "clicks": 9, "ctr_pct": 1.0, "position": 4.0, "bucket_median_ctr_pct": 5.0}
+            ],
+        }
+        html_out = rh.render_html_report("GSC", None, [], gsc_insights=gsc)
+        self.assertIn("Search Console opportunities", html_out)
+        self.assertNotIn('<script>alert("x")</script>', html_out)
+        self.assertNotIn('<img src=x onerror="bad()">', html_out)
+        self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;", html_out)
+        self.assertIn("&#x27;quoted&#x27; | pipe", html_out)
 
     def test_bingbot_parsed_in_robots(self):
         res = pc.parse_robots("User-agent: Bingbot\nDisallow: /\nUser-agent: *\nAllow: /\n")

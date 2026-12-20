@@ -115,6 +115,7 @@ def render_html_report(
     markdown_sections: list[tuple[str, str]],
     crawl_summary: dict | None = None,
     schema_jsonld: str | None = None,
+    gsc_insights: dict | None = None,
 ) -> str:
     safe_title = html.escape(title)
     score_html = ""
@@ -165,6 +166,42 @@ def render_html_report(
             '<div class="kit-head"><h2>Schema.org JSON-LD (schema-fixes.jsonld)</h2>'
             '<button class="copy-btn" type="button" onclick="copySchema(this)">Copy JSON-LD</button></div>'
             f'<pre><code id="schema-kit">{escaped_ld}</code></pre></section>'
+        )
+
+    gsc_html = ""
+    if isinstance(gsc_insights, dict):
+        warns = gsc_insights.get("warnings") or []
+        warn_html = "".join(
+            f'<p class="disclaimer">{html.escape(str(w), quote=True)}</p>' for w in warns
+        )
+
+        def _gsc_rows(rows: list[dict], include_median: bool = False) -> str:
+            parts = []
+            for r in rows:
+                item = html.escape(str(r.get("item", "")), quote=True)
+                imp = html.escape(str(r.get("impressions", 0)), quote=True)
+                clk = html.escape(str(r.get("clicks", 0)), quote=True)
+                ctr = html.escape(str(r.get("ctr_pct", 0)), quote=True)
+                pos = html.escape(str(r.get("position", 0)), quote=True)
+                if include_median:
+                    med = html.escape(str(r.get("bucket_median_ctr_pct", "")), quote=True)
+                    parts.append(f"<tr><td>{item}</td><td>{imp}</td><td>{clk}</td><td>{ctr}% (median {med}%)</td><td>{pos}</td></tr>")
+                else:
+                    parts.append(f"<tr><td>{item}</td><td>{imp}</td><td>{clk}</td><td>{ctr}%</td><td>{pos}</td></tr>")
+            return "".join(parts)
+
+        striking = gsc_insights.get("striking_distance_pos_8_20") or []
+        low_ctr = gsc_insights.get("low_ctr_opportunities") or []
+        gsc_html = (
+            '<section class="card"><h2>Search Console opportunities</h2>'
+            f'{warn_html}'
+            '<h3>Striking distance (positions 8&ndash;20)</h3>'
+            '<div class="table-wrap"><table><thead><tr><th>Query / Page</th><th>Impressions</th><th>Clicks</th><th>CTR</th><th>Position</th></tr></thead>'
+            f'<tbody>{_gsc_rows(striking)}</tbody></table></div>'
+            '<h3>Low CTR vs same-position median (positions 1&ndash;10)</h3>'
+            '<div class="table-wrap"><table><thead><tr><th>Query / Page</th><th>Impressions</th><th>Clicks</th><th>CTR</th><th>Position</th></tr></thead>'
+            f'<tbody>{_gsc_rows(low_ctr, include_median=True)}</tbody></table></div>'
+            '</section>'
         )
 
     body_sections = "".join(
@@ -218,6 +255,7 @@ def render_html_report(
   <header><h1>{safe_title}</h1><button class="print-btn" onclick="window.print()">Print / Save PDF</button></header>
   {score_html}
   {crawl_html}
+  {gsc_html}
   {schema_html}
   {body_sections}
 </div>
@@ -247,6 +285,8 @@ def main() -> int:
     crawl = json.loads(crawl_path.read_text(encoding="utf-8")) if crawl_path.exists() else None
     schema_path = base / "schema-fixes.jsonld"
     schema_ld = schema_path.read_text(encoding="utf-8") if schema_path.exists() else None
+    gsc_path = base / "gsc-insights.json"
+    gsc_insights = json.loads(gsc_path.read_text(encoding="utf-8")) if gsc_path.exists() else None
 
     sections: list[tuple[str, str]] = []
     for fname, label in (
@@ -261,7 +301,10 @@ def main() -> int:
             sections.append((label, fp.read_text(encoding="utf-8")))
 
     out_path = Path(args.out) if args.out else base / "audit-report.html"
-    out_path.write_text(render_html_report(args.title, scorecard, sections, crawl, schema_ld), encoding="utf-8")
+    out_path.write_text(
+        render_html_report(args.title, scorecard, sections, crawl, schema_ld, gsc_insights=gsc_insights),
+        encoding="utf-8",
+    )
     print(json.dumps({"written": str(out_path), "sections": len(sections)}))
     return 0
 
