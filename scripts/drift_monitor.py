@@ -17,8 +17,10 @@ SECURITY_HEADERS = [
     "x-frame-options",
     "referrer-policy",
 ]
-AI_SEARCH_BOTS = ["OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "PerplexityBot"]
+AI_SEARCH_BOTS = ["Bingbot", "Applebot", "OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "PerplexityBot"]
 HIGH_SIGNAL_SCHEMA = {"Product", "Offer", "Organization", "LocalBusiness", "MerchantReturnPolicy", "ShippingService"}
+TRACKED_CRAWL_CRITICAL = ("broken_internal_links", "error_pages_4xx_5xx", "invalid_json_ld_pages", "staging_schema_pages")
+TRACKED_CRAWL_WARNING = ("duplicate_titles", "missing_meta_descriptions", "thin_pages_under_200_words", "robots_blocked_sitemap_urls")
 
 
 def clean_domain_key(preflight: dict) -> str:
@@ -30,7 +32,7 @@ def clean_domain_key(preflight: dict) -> str:
     return re.sub(r"[^a-z0-9.-]", "-", host.lower().removeprefix("www."))
 
 
-def extract_snapshot(preflight: dict, scorecard: dict | None = None) -> dict:
+def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict | None = None) -> dict:
     hp = preflight.get("homepage_trace") or {}
     cache = hp.get("cache_and_server_headers") or {}
     sec_present = hp.get("security_headers_present") or {}
@@ -79,6 +81,11 @@ def extract_snapshot(preflight: dict, scorecard: dict | None = None) -> dict:
         "ai_catalog_json_status": emg.get("ai_catalog_json_status"),
         "overall_score": scorecard.get("overall_score") if isinstance(scorecard, dict) else None,
         "coverage_measured": scorecard.get("measured_checks") if isinstance(scorecard, dict) else None,
+        "crawl_counts": (
+            {k: int(((crawl.get("summary") or {}).get("issue_counts") or {}).get(k, 0)) for k in TRACKED_CRAWL_CRITICAL + TRACKED_CRAWL_WARNING}
+            if isinstance(crawl, dict)
+            else None
+        ),
     }
 
 
@@ -195,7 +202,24 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
         elif delta > 0:
             add_event(events, "INFO", "audit_score_improved", p_sc, c_sc, f"Audit health rubric improved +{delta} points.")
 
-    # 11. Fingerprint & optional discovery files
+    # 11. Crawl-level regressions (only when BOTH snapshots recorded crawl_counts)
+    p_ccnt = prev.get("crawl_counts")
+    c_ccnt = curr.get("crawl_counts")
+    if isinstance(p_ccnt, dict) and isinstance(c_ccnt, dict):
+        for key in TRACKED_CRAWL_CRITICAL:
+            if key in p_ccnt and key in c_ccnt:
+                if c_ccnt[key] > p_ccnt[key]:
+                    add_event(events, "CRITICAL", f"crawl_regression:{key}", p_ccnt[key], c_ccnt[key], f"Investigate newly introduced `{key}` found during crawl.")
+                elif c_ccnt[key] < p_ccnt[key]:
+                    add_event(events, "INFO", f"crawl_improved:{key}", p_ccnt[key], c_ccnt[key], f"Verified reduction in `{key}`.")
+        for key in TRACKED_CRAWL_WARNING:
+            if key in p_ccnt and key in c_ccnt:
+                if c_ccnt[key] > p_ccnt[key]:
+                    add_event(events, "WARNING", f"crawl_regression:{key}", p_ccnt[key], c_ccnt[key], f"Review increased `{key}` count from site crawl.")
+                elif c_ccnt[key] < p_ccnt[key]:
+                    add_event(events, "INFO", f"crawl_improved:{key}", p_ccnt[key], c_ccnt[key], f"Verified reduction in `{key}`.")
+
+    # 12. Fingerprint & optional discovery files
     if prev.get("baseline_fingerprint_sha256") != curr.get("baseline_fingerprint_sha256"):
         add_event(events, "INFO", "homepage_fingerprint_changed", prev.get("baseline_fingerprint_sha256"), curr.get("baseline_fingerprint_sha256"), "Baseline changed; spot-check rendered page copy and key CTAs.")
     for fld in ("llms_txt_status", "ai_catalog_json_status"):
@@ -241,6 +265,7 @@ def main() -> int:
     ap.add_argument("--store-dir", help="Snapshot directory (default: audits/<domain>/snapshots)")
     ap.add_argument("--previous", help="Explicit prior snapshot JSON path (overrides latest.json)")
     ap.add_argument("--scorecard", help="Optional current scorecard.json to track score deltas")
+    ap.add_argument("--crawl", help="Optional current site-crawl.json to track crawl-level deltas")
     ap.add_argument("--save", action="store_true", help="Persist current snapshot and update latest.json")
     ap.add_argument("--date", help="Override snapshot date YYYY-MM-DD (default: UTC today)")
     ap.add_argument("--markdown", help="Optional path to write drift-report.md")
@@ -250,13 +275,14 @@ def main() -> int:
     pf_path = Path(args.preflight_json)
     preflight = json.loads(pf_path.read_text(encoding="utf-8"))
     scorecard = json.loads(Path(args.scorecard).read_text(encoding="utf-8")) if args.scorecard else None
+    crawl = json.loads(Path(args.crawl).read_text(encoding="utf-8")) if args.crawl else None
     domain = clean_domain_key(preflight)
     snap_date = args.date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
     store_dir = Path(args.store_dir) if args.store_dir else Path("audits") / domain / "snapshots"
     prev_path = Path(args.previous) if args.previous else store_dir / "latest.json"
 
-    curr_snap = extract_snapshot(preflight, scorecard)
+    curr_snap = extract_snapshot(preflight, scorecard, crawl)
     curr_snap["snapshot_date"] = snap_date
 
     baseline_created = False

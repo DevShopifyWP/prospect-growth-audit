@@ -49,7 +49,7 @@ Think like a business owner, inspect like an engineer, prioritize like a strateg
    ```
 5. **Agency / Repeat-Run Drift Check** (always run in `weekly` mode; optional in `full`):
    ```bash
-   python scripts/drift_monitor.py "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json" --store-dir "audits/<clean-domain>/snapshots" --save --markdown "audits/<clean-domain>-<YYYY-MM-DD>/drift-report.md" --out "audits/<clean-domain>-<YYYY-MM-DD>/drift.json"
+   python scripts/drift_monitor.py "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json" --crawl "audits/<clean-domain>-<YYYY-MM-DD>/site-crawl.json" --store-dir "audits/<clean-domain>/snapshots" --save --markdown "audits/<clean-domain>-<YYYY-MM-DD>/drift-report.md" --out "audits/<clean-domain>-<YYYY-MM-DD>/drift.json"
    ```
    *(If `weekly` mode detects `0` CRITICAL/WARNING regressions and only minor INFO items, skip deep browser re-crawls and deliver a crisp `weekly-delta.md` + updated `scorecard.json`.)*
 
@@ -79,9 +79,9 @@ Record raw verified observations in `evidence-log.md` and write browser-verified
    python scripts/schema_audit.py --input "<blocks.json>" --out-report "audits/<clean-domain>-<YYYY-MM-DD>/schema-report.json"
    python scripts/schema_audit.py --generate-from "<verified-facts.json>" --out-jsonld "audits/<clean-domain>-<YYYY-MM-DD>/schema-fixes.jsonld"
    ```
-2. Generate the transparent Evidence-Based Audit Health Scorecard (pass `--previous` when a prior `scorecard.json` exists):
+2. Generate the transparent Evidence-Based Audit Health Scorecard (pass `--crawl`, `--schema-report`, and `--previous` when available):
 ```bash
-python scripts/score_audit.py "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json" --checks "audits/<clean-domain>-<YYYY-MM-DD>/audit-checks.json" --out "audits/<clean-domain>-<YYYY-MM-DD>/scorecard.json" --markdown "audits/<clean-domain>-<YYYY-MM-DD>/scorecard.md"
+python scripts/score_audit.py "audits/<clean-domain>-<YYYY-MM-DD>/preflight.json" --crawl "audits/<clean-domain>-<YYYY-MM-DD>/site-crawl.json" --schema-report "audits/<clean-domain>-<YYYY-MM-DD>/schema-report.json" --checks "audits/<clean-domain>-<YYYY-MM-DD>/audit-checks.json" --out "audits/<clean-domain>-<YYYY-MM-DD>/scorecard.json" --markdown "audits/<clean-domain>-<YYYY-MM-DD>/scorecard.md"
 ```
 *(In `call` mode before browser overrides exist, you can run `score_audit.py` right after `preflight_check.py` to get an immediate live baseline score with honest coverage.)*
 

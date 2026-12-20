@@ -384,6 +384,45 @@ def check_tls_certificate(hostname: str, port: int = 443, check_schannel: bool =
     return info
 
 
+def _robots_pattern_matches(pattern: str, target_path: str) -> bool:
+    """RFC 9309 wildcard (*) and end-anchor ($) path match."""
+    if pattern == "":
+        return False
+    anchored = pattern.endswith("$")
+    core = pattern[:-1] if anchored else pattern
+    regex = "^" + re.escape(core).replace(r"\*", ".*") + ("$" if anchored else "")
+    return re.match(regex, target_path) is not None
+
+
+def robots_match_allows(groups: list[dict], user_agent: str, target_path: str) -> bool:
+    """RFC 9309 longest-match-wins evaluator; merges duplicate token groups, Allow wins ties."""
+    ua = user_agent.lower()
+    specific_rules: list[tuple[str, str]] = []
+    wildcard_rules: list[tuple[str, str]] = []
+    for g in groups:
+        agents = g.get("agents") or []
+        if ua in agents:
+            specific_rules.extend(g.get("rules") or [])
+        if "*" in agents:
+            wildcard_rules.extend(g.get("rules") or [])
+    rules = specific_rules if specific_rules else wildcard_rules
+    if not rules:
+        return True
+
+    best_len = -1
+    best_allow = True
+    for directive, path in rules:
+        if path == "" and directive == "disallow":
+            continue
+        if _robots_pattern_matches(path, target_path):
+            # RFC 9309: compare pattern length (excluding trailing '$' nuance or raw length; Allow wins tie)
+            plen = len(path.rstrip("$")) if path.endswith("$") else len(path)
+            if plen > best_len or (plen == best_len and directive == "allow"):
+                best_len = plen
+                best_allow = directive == "allow"
+    return best_allow
+
+
 def parse_robots(content: str) -> dict:
     sitemaps: list[str] = []
     groups: list[dict] = []
@@ -418,22 +457,25 @@ def parse_robots(content: str) -> dict:
 
     def bot_status(bot_name: str) -> str:
         bn = bot_name.lower()
-        matched_rules = None
+        matched_rules: list[tuple[str, str]] = []
+        has_specific = False
         for g in groups:
             if bn in g["agents"]:
-                matched_rules = g["rules"]
-                break
-        if matched_rules is None:
-            for g in groups:
-                if "*" in g["agents"]:
-                    return "inherits_wildcard"
+                has_specific = True
+                matched_rules.extend(g["rules"])
+        if not has_specific:
+            if any("*" in g["agents"] for g in groups):
+                return "disallowed_root" if not robots_match_allows(groups, "*", "/") else "inherits_wildcard"
             return "unspecified"
-        for directive, path in matched_rules:
-            if directive == "disallow" and path == "/":
-                return "disallowed_root"
-            if directive == "allow" and path == "/":
-                return "allowed_root"
-        return "custom_rules"
+        if not robots_match_allows(groups, bn, "/"):
+            return "disallowed_root"
+        if any(d == "allow" and p == "/" for d, p in matched_rules) and all(
+            not (d == "disallow" and p) for d, p in matched_rules
+        ):
+            return "allowed_root"
+        if any(d == "disallow" and p for d, p in matched_rules):
+            return "custom_rules"
+        return "allowed_root"
 
     ai_matrix: dict[str, dict[str, str]] = {}
     for category, bots in AI_BOTS.items():
@@ -450,6 +492,7 @@ def parse_robots(content: str) -> dict:
     return {
         "sitemaps_declared": sitemaps,
         "group_count": len(groups),
+        "groups": groups,
         "empty_disallow_count": empty_disallow_count,
         "wildcard_disallow_sample": wildcard_disallows[:15],
         "ai_crawler_policy": ai_matrix,
@@ -482,49 +525,79 @@ def flag_suspicious_urls(urls: list[str]) -> dict[str, list[str]]:
     return flagged
 
 
-def inspect_sitemaps(initial_url: str, max_children: int = 10) -> dict:
+def collect_sitemap_urls(initial_url: str, max_children: int = 25, max_urls: int = 1000) -> dict:
+    """Fetch sitemap (or sitemapindex) returning ALL discovered URLs up to max_urls."""
     root = fetch_text(initial_url)
     status = root.get("status")
     body = root.get("content", "")
-    result: dict = {
+    out: dict = {
         "root_url": initial_url,
         "root_status": status,
         "is_index": False,
         "child_sitemaps": [],
-        "total_urls_sampled": 0,
+        "child_count_declared": 0,
+        "all_urls": [],
         "latest_lastmod": None,
-        "sample_urls": [],
-        "suspicious_url_flags": {},
+        "truncated": False,
     }
     if status != 200 or not body:
-        return result
+        return out
 
     all_urls: list[str] = []
+    seen: set[str] = set()
     all_lastmods: list[str] = []
+
+    def add_locs(locs: list[str]) -> None:
+        for u in locs:
+            if u not in seen:
+                if len(all_urls) >= max_urls:
+                    out["truncated"] = True
+                    return
+                seen.add(u)
+                all_urls.append(u)
+
     if re.search(r"<sitemapindex\b", body, flags=re.IGNORECASE):
-        result["is_index"] = True
+        out["is_index"] = True
         child_urls = extract_xml_locs(body)
-        result["child_count_declared"] = len(child_urls)
+        out["child_count_declared"] = len(child_urls)
         for child in child_urls[:max_children]:
             c_res = fetch_text(child)
             c_locs = extract_xml_locs(c_res.get("content", "")) if c_res.get("status") == 200 else []
             c_mods = extract_xml_lastmods(c_res.get("content", "")) if c_res.get("status") == 200 else []
-            result["child_sitemaps"].append({
+            out["child_sitemaps"].append({
                 "url": child,
                 "status": c_res.get("status"),
                 "url_count": len(c_locs),
                 "latest_lastmod": max(c_mods) if c_mods else None,
             })
-            all_urls.extend(c_locs)
+            add_locs(c_locs)
             all_lastmods.extend(c_mods)
+            if out["truncated"]:
+                break
     else:
-        all_urls = extract_xml_locs(body)
+        add_locs(extract_xml_locs(body))
         all_lastmods = extract_xml_lastmods(body)
 
-    result["total_urls_sampled"] = len(all_urls)
-    result["latest_lastmod"] = max(all_lastmods) if all_lastmods else None
-    result["sample_urls"] = all_urls[:15]
-    result["suspicious_url_flags"] = flag_suspicious_urls(all_urls)
+    out["all_urls"] = all_urls
+    out["latest_lastmod"] = max(all_lastmods) if all_lastmods else None
+    return out
+
+
+def inspect_sitemaps(initial_url: str, max_children: int = 10) -> dict:
+    full = collect_sitemap_urls(initial_url, max_children=max_children, max_urls=5000)
+    all_urls = full["all_urls"]
+    result: dict = {
+        "root_url": initial_url,
+        "root_status": full["root_status"],
+        "is_index": full["is_index"],
+        "child_sitemaps": full["child_sitemaps"],
+        "total_urls_sampled": len(all_urls),
+        "latest_lastmod": full["latest_lastmod"],
+        "sample_urls": all_urls[:15],
+        "suspicious_url_flags": flag_suspicious_urls(all_urls),
+    }
+    if full["is_index"]:
+        result["child_count_declared"] = full["child_count_declared"]
     return result
 
 
@@ -672,7 +745,9 @@ def main() -> int:
     sitemaps_found: list[str] = []
     if robots_res.get("status") == 200:
         parsed_robots = parse_robots(robots_res["content"])
-        robots_info.update(parsed_robots)
+        # Omit raw groups list from compact preflight.json to keep snapshots tidy
+        parsed_robots_compact = {k: v for k, v in parsed_robots.items() if k != "groups"}
+        robots_info.update(parsed_robots_compact)
         sitemaps_found = parsed_robots["sitemaps_declared"]
 
     sitemap_target = sitemaps_found[0] if sitemaps_found else f"{final_origin}/sitemap.xml"

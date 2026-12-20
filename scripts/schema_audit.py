@@ -18,7 +18,9 @@ REQUIRED_FIELDS = {
     "Organization": ("name", "url"),
     "LocalBusiness": ("name", "url", "address"),
     "Product": ("name", "image", "offers"),
+    "ProductGroup": ("name", "hasVariant"),
     "Offer": ("price", "priceCurrency", "availability"),
+    "AggregateOffer": ("lowPrice", "priceCurrency"),
     "Article": ("headline", "image", "datePublished", "author"),
     "NewsArticle": ("headline", "image", "datePublished", "author"),
     "BreadcrumbList": ("itemListElement",),
@@ -29,6 +31,8 @@ RECOMMENDED_FIELDS = {
     "Organization": ("logo", "sameAs", "contactPoint"),
     "LocalBusiness": ("telephone", "openingHoursSpecification", "geo"),
     "Product": ("description", "brand", "sku"),
+    "ProductGroup": ("variesBy", "productGroupID"),
+    "AggregateOffer": ("highPrice", "offerCount", "availability"),
     "MerchantReturnPolicy": ("applicableCountry", "returnPolicyCategory", "merchantReturnDays", "returnFees"),
     "ShippingService": ("shippingConditions",),
     "Article": ("dateModified", "publisher"),
@@ -46,8 +50,8 @@ def flatten_nodes(obj: object) -> list[dict]:
                 out.extend(flatten_nodes(g))
         else:
             out.append(obj)
-            # Also audit nested Offer/MerchantReturnPolicy/ShippingService
-            for k in ("offers", "hasMerchantReturnPolicy", "hasShippingService"):
+            # Also audit nested Offer/AggregateOffer/ProductGroup variants/MerchantReturnPolicy/ShippingService
+            for k in ("offers", "hasVariant", "hasMerchantReturnPolicy", "hasShippingService"):
                 if k in obj:
                     out.extend(flatten_nodes(obj[k]))
     return out
@@ -95,6 +99,23 @@ def audit_jsonld_blocks(blocks: list[str]) -> dict:
                         findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Missing recommended field `{rec}` on `{t}`."})
                 if t == "Product" and node.get("aggregateRating"):
                     findings.append({"severity": "WARNING", "type": t, "block": idx, "message": "Verify `aggregateRating` strictly matches visible, verified reviews on the live page."})
+                if t in ("Organization", "LocalBusiness"):
+                    for u_field in ("url", "logo"):
+                        u_val = node.get(u_field)
+                        if isinstance(u_val, str) and u_val and not u_val.startswith(("https://", "http://")):
+                            findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"`{u_field}` on `{t}` should be an absolute HTTPS URL (got `{u_val[:40]}`)."})
+                    same_as = node.get("sameAs")
+                    if isinstance(same_as, list):
+                        for s_url in same_as:
+                            if not isinstance(s_url, str) or not s_url.startswith(("https://", "http://")):
+                                findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Invalid `sameAs` URL on `{t}`: `{str(s_url)[:40]}`."})
+                if t == "BreadcrumbList" and isinstance(node.get("itemListElement"), list):
+                    for exp_pos, crumb in enumerate(node["itemListElement"], 1):
+                        if not isinstance(crumb, dict):
+                            continue
+                        if crumb.get("position") != exp_pos or not crumb.get("name"):
+                            findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Breadcrumb item #{exp_pos} missing `name` or sequential `position` ({crumb.get('position')})."})
+                            break
 
     return {
         "blocks_analyzed": len(blocks),

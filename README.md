@@ -95,11 +95,11 @@ python scripts/crawl_site.py "https://example.com" --max-pages 150 --out audits/
 python scripts/schema_audit.py --input blocks.json --out-report audits/example.com/schema-report.json
 python scripts/schema_audit.py --generate-from verified-facts.json --out-jsonld audits/example.com/schema-fixes.jsonld
 
-# 4. Weekly drift baseline & regression diff
-python scripts/drift_monitor.py audits/example.com/preflight.json --save --markdown audits/example.com/drift-report.md
+# 4. Weekly drift baseline & regression diff (supports optional --crawl)
+python scripts/drift_monitor.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --save --markdown audits/example.com/drift-report.md
 
-# 5. Deterministic Evidence-Based Audit Health Scorecard
-python scripts/score_audit.py audits/example.com/preflight.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
+# 5. Deterministic Evidence-Based Audit Health Scorecard (wires crawl & schema automatically)
+python scripts/score_audit.py audits/example.com/preflight.json --crawl audits/example.com/site-crawl.json --schema-report audits/example.com/schema-report.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
 
 # 6. Export print-to-PDF single-file HTML report
 python scripts/render_html_report.py --dir audits/example.com --title "Example.com Complete Audit"

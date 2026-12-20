@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.2.0 (2026-12-20)
+- **Fixed silent 15-URL sitemap cap** in `scripts/crawl_site.py` by adding `collect_sitemap_urls()` in `preflight_check.py` (up to `1,000` URLs across `25` child sitemaps) and reading all `Sitemap:` directives declared in `robots.txt`.
+- **Upgraded `robots.txt` matcher to RFC 9309 longest-match-wins** (wildcards `*`, end anchor `$`, duplicate group merging, `Allow` wins equal-length ties). `crawl_site.py` now respects `Disallow` rules and reports `robots_blocked_sitemap_urls`.
+- **Improved crawl accuracy** in `crawl_site.py`: resolves relative canonicals via `urljoin` (no false `non_self_canonical`), strips `<nav>`/`<header>`/`<footer>`/`<aside>`/`<noscript>`/`<svg>` boilerplate before thin-page word counting, and adds `duplicate_h1`, `missing_canonical`, `sitemap_urls_non_200`, and `missing_html_lang`.
+- **Connected `site-crawl.json` and `schema-report.json` to `score_audit.py`** (`--crawl`, `--schema-report`, `inputs_used` transparency) and **`drift_monitor.py`** (`--crawl` delta rules + `Bingbot` & `Applebot` block tracking; backward compatible with older snapshots).
+- **Expanded `schema_audit.py`**: validates `AggregateOffer`, `ProductGroup` (descending into `hasVariant`), `Organization`/`LocalBusiness` absolute URLs (`url`, `logo`, `sameAs`), and `BreadcrumbList` sequential `position` + `name`.
+- **Upgraded `render_html_report.py`**: safe clickable `[label](https://...)` Markdown links (rejects `javascript:`/`data:`) plus embedded copy-ready `schema-fixes.jsonld` fix kit with one-click Copy button.
+
 ## v3.1.0 (2026-12-20)
 - Added **`full` mode** with `scripts/crawl_site.py`: zero-dependency, polite, SSRF-safe site crawler (up to 500 pages) detecting 4xx/5xx, broken/redirecting internal links, missing/duplicate titles & metas, missing/multiple `H1`s, thin pages, orphan sitemap URLs, crawl depth `>3`, invalid JSON-LD, and staging domain leaks.
 - Added **`page` mode** (`page-audit.md`) for in-depth single-URL audits covering technical parity, on-page/E-E-A-T/SXO, AI citability, verified Schema.org, UX/CRO, and prioritized `P0–P3` fixes.

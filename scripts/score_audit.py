@@ -223,6 +223,64 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
     return items
 
 
+def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
+    """Fold full-site crawl counts into scorecard checks automatically."""
+    s = crawl.get("summary") or {}
+    ic = s.get("issue_counts") or {}
+    pages = max(1, int(s.get("pages_crawled") or 0))
+
+    err_pg = int(ic.get("error_pages_4xx_5xx") or 0)
+    checks.append(check("crawl_error_pages", "technical_crawl", "Site crawl free of 4xx/5xx error pages", "pass" if err_pg == 0 else ("warn" if err_pg <= 2 else "fail"), 2.0, f"{err_pg} error page(s) across {pages} crawled", source="crawl"))
+
+    brk = int(ic.get("broken_internal_links") or 0)
+    checks.append(check("crawl_broken_links", "technical_crawl", "No broken internal links found in crawl", "pass" if brk == 0 else "fail", 2.0, f"{brk} broken internal link(s)", source="crawl"))
+
+    sm_bad = int(ic.get("sitemap_urls_non_200") or 0) + int(ic.get("robots_blocked_sitemap_urls") or 0)
+    orph = int(ic.get("orphan_sitemap_urls") or 0)
+    sm_status = "pass" if (sm_bad == 0 and orph == 0) else ("fail" if sm_bad > 0 else "warn")
+    checks.append(check("crawl_sitemap_clean", "technical_crawl", "Sitemap URLs return 200, unblocked, and linked", sm_status, 1.5, f"non200/blocked={sm_bad}, orphan={orph}", source="crawl"))
+
+    meta_issues = (
+        int(ic.get("missing_titles") or 0)
+        + int(ic.get("duplicate_titles") or 0)
+        + int(ic.get("missing_meta_descriptions") or 0)
+        + int(ic.get("missing_h1") or 0)
+    )
+    meta_st = "pass" if meta_issues == 0 else ("warn" if meta_issues <= max(2, pages // 10) else "fail")
+    checks.append(check("crawl_meta_dupes", "onpage_content", "Unique titles, meta descriptions & H1s across crawl", meta_st, 2.0, f"{meta_issues} title/meta/H1 issue(s)", source="crawl"))
+
+    thin = int(ic.get("thin_pages_under_200_words") or 0)
+    thin_ratio = thin / pages
+    thin_st = "pass" if thin == 0 else ("warn" if thin_ratio <= 0.1 else "fail")
+    checks.append(check("crawl_thin_pages", "onpage_content", "Main-content depth (`>=200` words) across crawl", thin_st, 1.5, f"{thin}/{pages} thin page(s)", source="crawl"))
+
+    inv_ld = int(ic.get("invalid_json_ld_pages") or 0) + int(ic.get("staging_schema_pages") or 0)
+    checks.append(check("crawl_jsonld_errors", "structured_data", "Crawl free of invalid/staging JSON-LD blocks", "pass" if inv_ld == 0 else "fail", 1.5, f"{inv_ld} page(s) with invalid or staging JSON-LD", source="crawl"))
+    return checks
+
+
+def apply_schema_report_checks(checks: list[dict], schema_report: dict) -> list[dict]:
+    """Update rendered_schema check directly from schema_audit.py output."""
+    counts = schema_report.get("counts") or {}
+    errs = int(counts.get("ERROR") or 0) + int(schema_report.get("invalid_syntax_blocks") or 0)
+    warns = int(counts.get("WARNING") or 0)
+    analyzed = int(schema_report.get("blocks_analyzed") or 0)
+    if errs > 0:
+        status, note = "fail", f"{errs} error(s), {warns} warning(s) across {analyzed} block(s)"
+    elif warns > 0:
+        status, note = "warn", f"0 errors, {warns} warning(s) across {analyzed} block(s)"
+    elif analyzed > 0:
+        status, note = "pass", f"{analyzed} block(s) validated with 0 errors/warnings"
+    else:
+        status, note = "unverified", "0 JSON-LD blocks supplied."
+    by_id = {c["id"]: c for c in checks}
+    if "rendered_schema" in by_id:
+        by_id["rendered_schema"].update({"status": status, "note": note, "source": "schema_report"})
+    else:
+        checks.append(check("rendered_schema", "structured_data", "Rendered-DOM JSON-LD matches visible content", status, 2.5, note, source="schema_report"))
+    return checks
+
+
 def merge_overrides(checks: list[dict], overrides_data: dict | list) -> list[dict]:
     by_id = {c["id"]: c for c in checks}
     incoming = overrides_data.get("checks", overrides_data) if isinstance(overrides_data, dict) else overrides_data
@@ -240,7 +298,7 @@ def merge_overrides(checks: list[dict], overrides_data: dict | list) -> list[dic
     return checks
 
 
-def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | None = None) -> dict:
+def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | None = None, inputs_used: list[str] | None = None) -> dict:
     pillars: dict[str, dict] = {}
     weighted_sum = 0.0
     active_weight_total = 0.0
@@ -296,6 +354,7 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
         "measured_checks": measured_total,
         "total_checks": total_items,
         "coverage": f"{measured_total}/{total_items} checks measured",
+        "inputs_used": inputs_used or ["preflight"],
         "rubric_disclaimer": RUBRIC_DISCLAIMER,
         "pillars": pillars,
         "top_fixes": top_fixes[:8],
@@ -334,6 +393,8 @@ def render_markdown(sc: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compute deterministic Audit Health Scorecard.")
     ap.add_argument("preflight_json", help="Path to preflight.json")
+    ap.add_argument("--crawl", help="Optional site-crawl.json to score full-site findings automatically")
+    ap.add_argument("--schema-report", help="Optional schema-report.json from schema_audit.py")
     ap.add_argument("--checks", help="Optional JSON file overriding/adding browser-verified check statuses")
     ap.add_argument("--previous", help="Optional prior scorecard.json for delta calculation")
     ap.add_argument("--out", help="Optional path to write scorecard.json instead of stdout")
@@ -343,13 +404,25 @@ def main() -> int:
     pf = json.loads(Path(args.preflight_json).read_text(encoding="utf-8"))
     domain = pf.get("canonical_domain_key") or pf.get("input_url", "")
     checks = seed_checks_from_preflight(pf)
+    inputs_used = ["preflight"]
+
+    if args.crawl:
+        crawl = json.loads(Path(args.crawl).read_text(encoding="utf-8"))
+        checks = apply_crawl_checks(checks, crawl)
+        inputs_used.append("crawl")
+
+    if args.schema_report:
+        srep = json.loads(Path(args.schema_report).read_text(encoding="utf-8"))
+        checks = apply_schema_report_checks(checks, srep)
+        inputs_used.append("schema_report")
 
     if args.checks:
         overrides = json.loads(Path(args.checks).read_text(encoding="utf-8"))
         checks = merge_overrides(checks, overrides)
+        inputs_used.append("browser_overrides")
 
     prev = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else None
-    sc = compute_scorecard(checks, domain=domain, previous=prev)
+    sc = compute_scorecard(checks, domain=domain, previous=prev, inputs_used=inputs_used)
 
     if args.markdown:
         Path(args.markdown).write_text(render_markdown(sc), encoding="utf-8")

@@ -18,10 +18,26 @@ def _md_to_safe_html(md_text: str) -> str:
     in_code = False
 
     def inline_fmt(s: str) -> str:
+        # Replace safe [label](https://...) links with placeholders before escaping so href is validated cleanly.
+        links: list[str] = []
+
+        def _stash_link(m: re.Match) -> str:
+            lbl, url = m.group(1), m.group(2).strip()
+            if not re.match(r"^https?://", url, flags=re.IGNORECASE):
+                return html.escape(lbl)
+            idx = len(links)
+            links.append(
+                f'<a href="{html.escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(lbl)}</a>'
+            )
+            return f"@@LINK{idx}@@"
+
+        s = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _stash_link, s)
         s = html.escape(s)
         s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
         s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
         s = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", s)
+        for i, anchor in enumerate(links):
+            s = s.replace(f"@@LINK{i}@@", anchor)
         return s
 
     def close_blocks() -> None:
@@ -93,7 +109,13 @@ def _md_to_safe_html(md_text: str) -> str:
     return "\n".join(out)
 
 
-def render_html_report(title: str, scorecard: dict | None, markdown_sections: list[tuple[str, str]], crawl_summary: dict | None = None) -> str:
+def render_html_report(
+    title: str,
+    scorecard: dict | None,
+    markdown_sections: list[tuple[str, str]],
+    crawl_summary: dict | None = None,
+    schema_jsonld: str | None = None,
+) -> str:
     safe_title = html.escape(title)
     score_html = ""
     if scorecard:
@@ -133,6 +155,16 @@ def render_html_report(title: str, scorecard: dict | None, markdown_sections: li
             f'<div class="table-wrap"><table><thead><tr><th>Check</th><th>Count</th></tr></thead><tbody>{rows}</tbody></table></div></section>'
         )
 
+    schema_html = ""
+    if schema_jsonld and schema_jsonld.strip():
+        escaped_ld = html.escape(schema_jsonld.strip())
+        schema_html = (
+            '<section class="card"><div class="sec-tag">Verified Fix Kit</div>'
+            '<div class="kit-head"><h2>Schema.org JSON-LD (schema-fixes.jsonld)</h2>'
+            '<button class="copy-btn" type="button" onclick="copySchema(this)">Copy JSON-LD</button></div>'
+            f'<pre><code id="schema-kit">{escaped_ld}</code></pre></section>'
+        )
+
     body_sections = "".join(
         f'<section class="card"><div class="sec-tag">{html.escape(lbl)}</div>{_md_to_safe_html(md)}</section>'
         for lbl, md in markdown_sections
@@ -151,7 +183,10 @@ def render_html_report(title: str, scorecard: dict | None, markdown_sections: li
   .wrap {{ max-width:1040px; margin:0 auto; padding:28px 20px 60px; }}
   header {{ display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:20px; border-bottom:2px solid var(--line); padding-bottom:14px; }}
   header h1 {{ margin:0; font-size:1.5rem; }}
-  .print-btn {{ background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }}
+  .print-btn,.copy-btn {{ background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }}
+  .copy-btn {{ padding:5px 11px; font-size:.82rem; }}
+  .kit-head {{ display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }}
+  a {{ color:var(--accent); text-decoration:underline; }}
   .hero,.card {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px; margin-bottom:18px; }}
   .score-box {{ display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; margin-bottom:16px; }}
   .score-num {{ font-size:2.6rem; font-weight:800; color:var(--accent); }}
@@ -172,7 +207,7 @@ def render_html_report(title: str, scorecard: dict | None, markdown_sections: li
   code {{ background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:.88em; }}
   pre {{ background:#0f172a; color:#f8fafc; padding:12px; border-radius:8px; overflow-x:auto; }}
   pre code {{ background:transparent; color:inherit; padding:0; }}
-  @media print {{ .print-btn {{ display:none; }} body {{ background:#fff; }} .hero,.card {{ break-inside:avoid; box-shadow:none; }} }}
+  @media print {{ .print-btn,.copy-btn {{ display:none; }} body {{ background:#fff; }} .hero,.card {{ break-inside:avoid; box-shadow:none; }} }}
 </style>
 </head>
 <body>
@@ -180,8 +215,16 @@ def render_html_report(title: str, scorecard: dict | None, markdown_sections: li
   <header><h1>{safe_title}</h1><button class="print-btn" onclick="window.print()">Print / Save PDF</button></header>
   {score_html}
   {crawl_html}
+  {schema_html}
   {body_sections}
 </div>
+<script>
+function copySchema(btn){{
+  var el=document.getElementById('schema-kit');
+  if(!el||!navigator.clipboard)return;
+  navigator.clipboard.writeText(el.innerText).then(function(){{btn.textContent='Copied';setTimeout(function(){{btn.textContent='Copy JSON-LD';}},1600);}});
+}}
+</script>
 </body>
 </html>
 """
@@ -199,6 +242,8 @@ def main() -> int:
     scorecard = json.loads(sc_path.read_text(encoding="utf-8")) if sc_path.exists() else None
     crawl_path = base / "site-crawl.json"
     crawl = json.loads(crawl_path.read_text(encoding="utf-8")) if crawl_path.exists() else None
+    schema_path = base / "schema-fixes.jsonld"
+    schema_ld = schema_path.read_text(encoding="utf-8") if schema_path.exists() else None
 
     sections: list[tuple[str, str]] = []
     for fname, label in (
@@ -213,7 +258,7 @@ def main() -> int:
             sections.append((label, fp.read_text(encoding="utf-8")))
 
     out_path = Path(args.out) if args.out else base / "audit-report.html"
-    out_path.write_text(render_html_report(args.title, scorecard, sections, crawl), encoding="utf-8")
+    out_path.write_text(render_html_report(args.title, scorecard, sections, crawl, schema_ld), encoding="utf-8")
     print(json.dumps({"written": str(out_path), "sections": len(sections)}))
     return 0
 
