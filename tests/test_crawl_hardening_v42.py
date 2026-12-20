@@ -325,5 +325,51 @@ class TestRetryAfterAndCrawlDelayT4(unittest.TestCase):
         self.assertIsNone(parsed["crawl_delay"])
 
 
+class TestRollingExecutorPolitenessT9(unittest.TestCase):
+    def test_6_requests_across_3_workers_spaced_at_least_half_second(self):
+        start_times: list[float] = []
+        rec_lock = threading.Lock()
+        tl = threading.local()
+        base_now = 100.0
+
+        def fake_monotonic() -> float:
+            return base_now
+
+        def fake_sleep(secs: float) -> None:
+            tl.slept = getattr(tl, "slept", 0.0) + secs
+
+        def fake_fetch_text(url, max_bytes=250_000, user_agent=None):
+            return {"status": 404, "content": ""}
+
+        def fake_fetch_page(url, timeout=10, max_bytes=250_000, user_agent=None, max_retries=2):
+            scheduled = base_now + getattr(tl, "slept", 0.0)
+            tl.slept = 0.0
+            with rec_lock:
+                start_times.append(scheduled)
+            return {"status": 200, "final_url": url, "html": "<title>OK</title><h1>OK</h1>"}
+
+        seeds = [f"https://example.com/p{i}" for i in range(1, 6)]
+        with (
+            mock.patch("time.monotonic", side_effect=fake_monotonic),
+            mock.patch("time.sleep", side_effect=fake_sleep),
+            mock.patch.object(pc, "fetch_text", side_effect=fake_fetch_text),
+            mock.patch.object(cs, "fetch_page_single", side_effect=fake_fetch_page),
+        ):
+            rep = cs.crawl_site(
+                "https://example.com/",
+                max_pages=6,
+                workers=3,
+                delay=0.5,
+                seed_urls=seeds,
+                respect_sitemap=False,
+            )
+
+        self.assertEqual(rep["summary"]["pages_crawled"], 6)
+        self.assertEqual(len(start_times), 6)
+        ordered = sorted(start_times)
+        for prev, curr in zip(ordered, ordered[1:]):
+            self.assertGreaterEqual(round(curr - prev, 6), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

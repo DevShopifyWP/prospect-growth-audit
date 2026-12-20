@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -763,15 +763,20 @@ def crawl_site(
 
     pages: list[dict] = []
     lock = threading.Lock()
-    last_req = [0.0]
+    next_slot = [0.0]
+
+    def reserve_slot() -> float:
+        with lock:
+            now = time.monotonic()
+            start = max(now, next_slot[0])
+            next_slot[0] = start + effective_delay
+            return start - now
 
     def worker_fetch(url: str, depth: int) -> dict:
         if effective_delay > 0:
-            with lock:
-                wait = effective_delay - (time.monotonic() - last_req[0])
-                if wait > 0:
-                    time.sleep(wait)
-                last_req[0] = time.monotonic()
+            wait_s = reserve_slot()
+            if wait_s > 0:
+                time.sleep(wait_s)
         fetched = fetch_page_single(url, user_agent=ua, max_retries=max_retries)
         rec = analyze_page(url, fetched, base_host)
         rec["depth"] = depth
@@ -780,23 +785,35 @@ def crawl_site(
     hit_cap = False
     stop_reason = "completed"
     consecutive_429 = 0
-    while queue and len(pages) < max_pages:
-        batch_size = min(workers, max_pages - len(pages), len(queue))
-        batch = [queue.popleft() for _ in range(batch_size)]
-        with ThreadPoolExecutor(max_workers=batch_size) as ex:
-            futures = [ex.submit(worker_fetch, u, d) for u, d in batch]
-            for fut in as_completed(futures):
+    submitted = 0
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        in_flight: dict[Future[dict], tuple[str, int]] = {}
+        while True:
+            while queue and len(in_flight) < workers and submitted < max_pages and stop_reason == "completed":
+                u, d = queue.popleft()
+                in_flight[ex.submit(worker_fetch, u, d)] = (u, d)
+                submitted += 1
+            if not in_flight:
+                break
+            done, _pending = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+            for fut in done:
+                in_flight.pop(fut, None)
                 rec = fut.result()
                 pages.append(rec)
                 if rec.get("status") == 429:
                     consecutive_429 += 1
                 else:
                     consecutive_429 = 0
-                for out_u in rec.get("outlinks", []):
-                    enqueue(out_u, rec["depth"] + 1)
-        if consecutive_429 >= max_consecutive_429:
-            stop_reason = "stopped_after_consecutive_429"
-            break
+                if consecutive_429 >= max_consecutive_429:
+                    stop_reason = "stopped_after_consecutive_429"
+                    for rem in list(in_flight.keys()):
+                        rem.cancel()
+                    continue
+                if stop_reason == "completed":
+                    for out_u in rec.get("outlinks", []):
+                        enqueue(out_u, rec["depth"] + 1)
+            if stop_reason != "completed":
+                break
 
     if stop_reason == "completed" and queue and len(pages) >= max_pages:
         hit_cap = True
