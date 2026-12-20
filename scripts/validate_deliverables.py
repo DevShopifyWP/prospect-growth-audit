@@ -207,20 +207,38 @@ def parse_agency_terms(agency_name: str | None = None) -> list[str]:
     return terms
 
 
-def validate_email(text: str, agency_terms: list[str] | None = None) -> tuple[list[str], list[str], dict]:
+FOOTER_OPT_OUT_RE = re.compile(
+    r'(unsubscribe|opt\s+out|reply\s+["\']stop["\']|(?:don\'t|do\s+not)\s+want[^.\n]*emails)',
+    flags=re.IGNORECASE,
+)
+
+
+def validate_email(
+    text: str,
+    agency_terms: list[str] | None = None,
+    require_footer: bool = False,
+) -> tuple[list[str], list[str], dict]:
     errors = check_common(text, "cold-email.md")
     warnings: list[str] = []
     lines = [ln.rstrip() for ln in text.strip().splitlines()]
 
     subject_line = None
-    body_lines = []
+    body_lines: list[str] = []
+    footer_lines: list[str] = []
+    in_footer = False
     for ln in lines:
-        if subject_line is None and ln.lower().startswith("subject:"):
+        if subject_line is None and not in_footer and ln.lower().startswith("subject:"):
             subject_line = ln.split(":", 1)[1].strip()
             continue
         if ln.strip().startswith("```"):
             continue
-        body_lines.append(ln)
+        if not in_footer and ln.strip() == "--":
+            in_footer = True
+            continue
+        if in_footer:
+            footer_lines.append(ln)
+        else:
+            body_lines.append(ln)
 
     if not subject_line:
         errors.append("cold-email.md: Missing `Subject:` line.")
@@ -268,6 +286,22 @@ def validate_email(text: str, agency_terms: list[str] | None = None) -> tuple[li
     long_sentences = [len(re.findall(r"\b[\w'-]+\b", s)) for s in sentences if len(re.findall(r"\b[\w'-]+\b", s)) > 28]
     if long_sentences:
         warnings.append(f"cold-email.md: Contains {len(long_sentences)} sentence(s) over 28 words (max {max(long_sentences)}).")
+
+    if require_footer:
+        footer_text = "\n".join(footer_lines).strip()
+        if not FOOTER_OPT_OUT_RE.search(footer_text):
+            errors.append(
+                "cold-email.md: Missing opt-out sentence in footer (after `--` line)."
+            )
+        has_address = any(
+            ("[postal address]" in ln.lower()) or (re.search(r"\d", ln) and "," in ln)
+            for ln in footer_lines
+            if ln.strip()
+        )
+        if not has_address:
+            errors.append(
+                "cold-email.md: Missing postal address line in footer (after `--` line; include street/city or `[Postal Address]`)."
+            )
 
     return errors, warnings, {"subject": subject_line, "body_word_count": word_count}
 
@@ -382,6 +416,11 @@ def main() -> int:
         default=None,
         help="Optional comma-separated agency name(s) to block from outreach (or set AUDIT_AGENCY_NAME).",
     )
+    ap.add_argument(
+        "--require-footer",
+        action="store_true",
+        help="Require opt-out sentence and postal address line in cold-email.md footer after `--`.",
+    )
     args = ap.parse_args()
     agency_terms = parse_agency_terms(args.agency_name)
 
@@ -429,7 +468,11 @@ def main() -> int:
         if not email_path.exists():
             all_errors.append(f"Missing required file for mode `prospect`: {email_path}")
         else:
-            ee, ew, est = validate_email(email_path.read_text(encoding="utf-8"), agency_terms=agency_terms)
+            ee, ew, est = validate_email(
+                email_path.read_text(encoding="utf-8"),
+                agency_terms=agency_terms,
+                require_footer=args.require_footer,
+            )
             all_errors.extend(ee)
             all_warnings.extend(ew)
             report["email_stats"] = est

@@ -84,6 +84,32 @@ class TestValidateDeliverables(unittest.TestCase):
             self.assertEqual(r_fail.returncode, 1)
             self.assertIn("secretagency", r_fail.stdout.lower())
 
+    def test_require_footer_and_word_count_excludes_footer(self):
+        with_footer = (
+            GOOD_EMAIL
+            + "\n--\n"
+            + "123 Main Street, Denver, CO 80202\n"
+            + "If you don't want these emails, reply \"stop\" and I will remove you.\n"
+        )
+        errs, _, stats = vd.validate_email(with_footer, require_footer=True)
+        self.assertEqual(errs, [])
+        _, _, base_stats = vd.validate_email(GOOD_EMAIL)
+        self.assertEqual(stats["body_word_count"], base_stats["body_word_count"])
+
+        # Missing opt-out
+        no_opt = GOOD_EMAIL + "\n--\n[Postal Address]\n"
+        errs_opt, _, _ = vd.validate_email(no_opt, require_footer=True)
+        self.assertTrue(any("opt-out" in e.lower() for e in errs_opt))
+
+        # Missing postal address
+        no_addr = GOOD_EMAIL + "\n--\nReply to unsubscribe anytime.\n"
+        errs_addr, _, _ = vd.validate_email(no_addr, require_footer=True)
+        self.assertTrue(any("postal address" in e.lower() for e in errs_addr))
+
+        # Without flag, footer absence is ignored
+        errs_off, _, _ = vd.validate_email(GOOD_EMAIL, require_footer=False)
+        self.assertEqual(errs_off, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -125,6 +125,20 @@ class TestPublicRepoHygiene(unittest.TestCase):
             self.assertIn("valid Schema.org; no longer shown as a Google rich result", f["message"])
             self.assertIn("harmless", f["message"])
 
+    def test_cold_email_spec_constraints_before_compliance_note(self):
+        spec = (ROOT / "references/cold-email-spec.md").read_text(encoding="utf-8")
+        note_idx = spec.find("## Compliance Note")
+        self.assertGreater(note_idx, 0)
+        for title in (
+            "2027 Inbox Deliverability Hygiene",
+            "Word Count",
+            "Formatting",
+            "Tone",
+        ):
+            t_idx = spec.find(f"**{title}**")
+            self.assertGreater(t_idx, 0, f"Missing bullet: {title}")
+            self.assertLess(t_idx, note_idx, f"{title} must appear before Compliance Note")
+
 
 if __name__ == "__main__":
     unittest.main()
