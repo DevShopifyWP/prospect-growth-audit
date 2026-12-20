@@ -326,6 +326,7 @@ def build_site_report(
     stop_reason: str = "completed",
     effective_delay: float = 0.0,
     user_agent_used: str = "",
+    robots_status: int | None = None,
 ) -> dict:
     by_url = {pg["url"]: pg for pg in pages}
     inlink_counts: dict[str, int] = collections.Counter()
@@ -472,6 +473,7 @@ def build_site_report(
         "max_pages_cap": max_pages,
         "crawl_hit_cap": hit_cap,
         "stop_reason": stop_reason,
+        "robots_status": robots_status,
         "effective_delay_sec": effective_delay,
         "user_agent_used": user_agent_used or pc.DEFAULT_USER_AGENT,
         "issue_counts": {k: len(v) for k, v in issues.items()},  # type: ignore[arg-type]
@@ -487,7 +489,7 @@ def render_markdown(report: dict) -> str:
         "",
         f"> **Coverage:** {s.get('coverage_disclosure', '')}",
         "",
-        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, stop reason: `{s.get('stop_reason', 'completed')}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`)",
+        f"- **Pages Crawled:** `{s['pages_crawled']}` (cap `{s['max_pages_cap']}`, stop reason: `{s.get('stop_reason', 'completed')}`, `robots.txt` status: `{s.get('robots_status')}`, skipped by `robots.txt`: `{s.get('skipped_by_robots', 0)}`)",
         f"- **User-Agent Used:** `{s.get('user_agent_used', pc.DEFAULT_USER_AGENT)}` (effective delay: `{s.get('effective_delay_sec', 0)}s`)",
         "",
         "| Check | Count |",
@@ -551,7 +553,23 @@ def crawl_site(
     declared_sitemaps: list[str] = []
     robots_delay: float | None = None
     rb_res = pc.fetch_text(f"{origin}/robots.txt", user_agent=ua)
-    if rb_res.get("status") == 200 and rb_res.get("content"):
+    robots_status = rb_res.get("status")
+    # RFC 9309 §2.3.1: 5xx or unreachable robots.txt => disallow all; 3xx/4xx => allow all.
+    if respect_robots and (robots_status is None or robots_status >= 500):
+        return build_site_report(
+            [],
+            set(),
+            start_url,
+            max_pages,
+            False,
+            robots_blocked_sitemap=[],
+            skipped_by_robots=0,
+            stop_reason="robots_unreachable",
+            effective_delay=delay,
+            user_agent_used=ua,
+            robots_status=robots_status,
+        )
+    if robots_status == 200 and rb_res.get("content"):
         rb_parsed = pc.parse_robots(rb_res["content"])
         robots_groups = rb_parsed.get("groups") or []
         declared_sitemaps = rb_parsed.get("sitemaps_declared") or []
@@ -656,6 +674,7 @@ def crawl_site(
         stop_reason=stop_reason,
         effective_delay=effective_delay,
         user_agent_used=ua,
+        robots_status=robots_status,
     )
 
 
