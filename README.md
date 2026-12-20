@@ -1,0 +1,106 @@
+# prospect-growth-audit
+
+An open-source, zero-dependency agent skill for **technical SEO, AI search readiness, Schema.org JSON-LD, UI/UX, WCAG 2.2 AA basics, and CRO audits** — with **weekly regression monitoring**, a **deterministic Audit Health Scorecard**, and **deliverability-safe cold outreach**.
+
+Works with **Google Antigravity**, **Claude Code**, **Codex**, and any agent harness that supports `SKILL.md` skills. All helper scripts use **Python 3 standard library only** (`3.11+`, zero `pip` or `npm` dependencies).
+
+---
+
+## Who It Is Built For
+
+| Mode | Audience | What It Produces |
+| :--- | :--- | :--- |
+| **`prospect`** *(default)* | Freelancers & agencies running pre-engagement outreach | `preflight.json`, `scorecard.json`, `evidence-log.md`, `schema-fixes.jsonld` *(if needed)*, `private-brief.md`, `client-audit.md`, `cold-email.md`, `reply-notes.md`, `call-summary.md` |
+| **`call`** | Freelance SEO consultants on a first discovery call | `preflight.json`, `scorecard.json`, `call-summary.md` (1-page live score, coverage count & top 5 fixes) |
+| **`weekly`** | SEO agencies running weekly client audits instead of quarterly ones | `preflight.json`, `drift-report.md` (baseline diff in `snapshots/`), `scorecard.json` (delta vs. previous), `weekly-delta.md` |
+| **`review`** | In-house SEO teams (SaaS, publishing, e-commerce) | `preflight.json`, `scorecard.json`, `evidence-log.md`, `schema-fixes.jsonld` *(if needed)*, `client-audit.md` (vertical + AI search + UX/CRO; skips cold outreach) |
+
+---
+
+## What It Checks
+
+- **Technical SEO & Security:** `http`/`https` × apex/`www` redirect chains, `robots.txt`, recursive `<sitemapindex>` health + suspicious URL flags (`/elementor-<ID>/`, `/product/test/`, `/hello-world/`, `/author/`, duplicates), canonicals, `noindex`, `Cache-Control` / CDN headers, TLS expiry & Windows SChannel `PartialChain` warnings, baseline security headers, SSR-vs-CSR parity, back-button hijacking, and lab CWV (`LCP`, `INP`, `CLS`).
+- **AI Search Access & Readiness (2026–2027 Standards):** Separates **Googlebot** (Search, AI Overviews, AI Mode), **`Google-Extended`** (Gemini/Vertex training only), **Search Console Generative AI control**, **`Applebot` vs. `Applebot-Extended`**, and non-Google **training** (`GPTBot`, `ClaudeBot`, `CCBot`) vs. **live search/citation** crawlers (`OAI-SearchBot`, `ChatGPT-User`, `Claude-SearchBot`, `PerplexityBot`). Zero fake `llms.txt` or GEO/AEO hype.
+- **Content Quality & Vertical Playbooks:** Qualitative E-E-A-T, thin/demo pages, title-tag rewrite triggers, page-type mismatch (SXO), query-fan-out coverage, and dedicated playbooks for **SaaS**, **Publishing**, **E-Commerce** (including 2026–2027 `MerchantReturnPolicy` / `ShippingService` hierarchy), **Local**, and **Multilingual** (`hreflang`).
+- **Structured Data (`Schema.org`):** Verifies raw HTML **and** rendered-DOM JSON-LD (never assumes "missing schema" from static HTML alone), and writes ready-to-paste `schema-fixes.jsonld` strictly from verified live facts.
+- **UI/UX, Accessibility & CRO:** Zero-dependency Playwright `browser_evaluate` DOM probe (horizontal overflow, unsized `<img>`, mobile `<44x44`/`<24x24` targets, focus-visible sampling, heading skips, hidden price/buy blocks), WCAG 2.2 AA basics (`2.5.8`, `2.4.7`, `2.4.11`), **Three Answers Test**, phone-first first screen (`390x844`), Form CRO, and Quick Wins / High-Impact / Test Ideas / Copy Alternatives.
+- **Honest Cold Outreach & Reply Bridge:** Strictly constrained Email 1 (`70–105` words, plain text, zero links, zero fake `Re:`/`Fwd:`, zero agency pitch) plus `reply-notes.md` (`150–320` words) for *"Want me to send the short notes?"*.
+
+---
+
+## Quick Install
+
+Clone directly into your agent's global skills folder:
+
+**Google Antigravity (Windows):**
+```powershell
+git clone https://github.com/<your-username>/prospect-growth-audit.git "$env:USERPROFILE\.gemini\antigravity\skills\prospect-growth-audit"
+```
+
+**Google Antigravity / macOS & Linux:**
+```bash
+git clone https://github.com/<your-username>/prospect-growth-audit.git ~/.gemini/antigravity/skills/prospect-growth-audit
+```
+
+**Optional agency-name protection** (blocks accidental mentions of your agency in cold emails and reply notes):
+```powershell
+$env:AUDIT_AGENCY_NAME = "My Agency,MyAgency"
+# or pass --agency-name "My Agency,MyAgency" to scripts/validate_deliverables.py
+```
+
+---
+
+## Usage Prompts
+
+- **Freelancer first call:** `Use prospect-growth-audit in call mode on https://example.com`
+- **Agency weekly audit + drift check:** `Use prospect-growth-audit in weekly mode on https://example.com`
+- **In-house review:** `Use prospect-growth-audit in review mode on https://example.com (vertical: saas)`
+- **Prospect outreach:** `Use prospect-growth-audit on https://example.com targeting Denver, CO. Contact is Sarah.`
+
+### Direct CLI Usage (Zero Dependencies)
+
+```bash
+# 1. SSRF-safe preflight check
+python scripts/preflight_check.py "https://example.com" --out audits/example.com/preflight.json
+
+# 2. Weekly drift baseline & regression diff
+python scripts/drift_monitor.py audits/example.com/preflight.json --save --markdown audits/example.com/drift-report.md
+
+# 3. Deterministic Evidence-Based Audit Health Scorecard
+python scripts/score_audit.py audits/example.com/preflight.json --out audits/example.com/scorecard.json --markdown audits/example.com/scorecard.md
+
+# 4. Mode-aware deliverable & JSON-LD quality gate
+python scripts/validate_deliverables.py --dir audits/example.com --mode prospect --agency-name "My Agency"
+```
+
+---
+
+## Honest Scoring & Anti-Myth Principles
+
+1. **Evidence-Based Rubric (`score_audit.py`):** Every score reports exact measurement coverage (e.g., `18/25 checks measured`). Unverified checks are **excluded from the denominator** — never scored as `0`. It is **not** a Google ranking score or AI citation prediction.
+2. **Training-Bot Neutrality:** Blocking AI training bots (`GPTBot`, `ClaudeBot`, `Google-Extended`, `Applebot-Extended`) is a valid business policy and is **never penalized**.
+3. **No Hype:** Never treats `llms.txt`, `WebMCP`, or `ai-catalog.json` as Google Search requirements or defects.
+4. **Prompt-Injection Defense:** All fetched HTML, headers, `robots.txt`, and discovery files are treated strictly as untrusted data.
+
+---
+
+## Running Tests
+
+```bash
+python -m py_compile scripts/preflight_check.py scripts/drift_monitor.py scripts/score_audit.py scripts/validate_deliverables.py
+python -m unittest discover -s tests -v
+```
+
+---
+
+## Acknowledgements
+
+Design patterns adapted (and trimmed to zero-dependency essentials) from:
+- [Google Search Central Documentation](https://developers.google.com/search/docs)
+- [AgricIDaniel/claude-seo](https://github.com/AgricIDaniel/claude-seo) (drift baseline mindset, SXO page-type mismatch, SSR/CSR & untrusted-data guardrails)
+- [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (`seo-audit` JS-schema guardrails, AI-writing-tell hygiene, `cro` Three Answers Test & phone-first screen)
+- [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) (`design-audit.mjs` DOM probe concepts & UX checklist)
+
+## License
+
+[MIT](LICENSE)

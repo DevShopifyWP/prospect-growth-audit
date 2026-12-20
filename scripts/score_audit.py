@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Deterministic, transparent Evidence-Based Audit Health Rubric scorer."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+
+PILLAR_WEIGHTS = {
+    "technical_crawl": 0.20,
+    "performance_cwv": 0.15,
+    "onpage_content": 0.15,
+    "structured_data": 0.15,
+    "ai_search_readiness": 0.15,
+    "ux_accessibility_cro": 0.20,
+}
+
+PILLAR_LABELS = {
+    "technical_crawl": "Technical & Crawl",
+    "performance_cwv": "Performance & CWV (Lab)",
+    "onpage_content": "On-Page & Content",
+    "structured_data": "Structured Data & Schema",
+    "ai_search_readiness": "AI Search Access & Readiness",
+    "ux_accessibility_cro": "UI/UX, Accessibility & CRO",
+}
+
+STATUS_SCORE = {"pass": 1.0, "warn": 0.5, "fail": 0.0}
+
+RUBRIC_DISCLAIMER = (
+    "Evidence-based Audit Health Rubric computed strictly from measured checklist items "
+    "(unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction."
+)
+
+
+def grade_band(score: float | None) -> str:
+    if score is None:
+        return "N/A"
+    if score >= 90:
+        return "A"
+    if score >= 80:
+        return "B"
+    if score >= 70:
+        return "C"
+    if score >= 55:
+        return "D"
+    return "F"
+
+
+def check(cid: str, pillar: str, label: str, status: str, weight: float = 1.0, note: str = "", source: str = "preflight") -> dict:
+    return {
+        "id": cid,
+        "pillar": pillar,
+        "label": label,
+        "status": status,  # pass | warn | fail | unverified | not_applicable
+        "weight": weight,
+        "note": note,
+        "source": source,
+    }
+
+
+def seed_checks_from_preflight(pf: dict) -> list[dict]:
+    hp = pf.get("homepage_trace") or {}
+    cache = hp.get("cache_and_server_headers") or {}
+    sec_missing = hp.get("security_headers_missing") or []
+    variants = pf.get("host_variant_matrix") or []
+    tls = pf.get("tls_check") or {}
+    robots = pf.get("robots_txt") or {}
+    ai_pol = robots.get("ai_crawler_policy") or {}
+    sm = pf.get("sitemap_check") or {}
+    html = pf.get("homepage_html_quick_scan") or {}
+    ql = html.get("quick_link_and_media_signals") or {}
+    an = html.get("analytics_and_consent_signals") or {}
+
+    ai_flat: dict[str, str] = {}
+    for _, bots in ai_pol.items():
+        if isinstance(bots, dict):
+            ai_flat.update(bots)
+
+    items: list[dict] = []
+
+    # --- Pillar 1: Technical & Crawl ---
+    st = hp.get("final_status")
+    items.append(check("http_200_home", "technical_crawl", "Homepage returns HTTP 200", "pass" if st == 200 else ("fail" if st is not None else "unverified"), 2.0, f"status={st}"))
+
+    all_https = all(v.get("enforces_https") for v in variants) if variants else None
+    max_hops = max((v.get("redirect_count") or 0 for v in variants), default=0)
+    if all_https is False:
+        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "fail", 1.5, "At least one variant failed to reach HTTPS."))
+    elif variants and max_hops > 1:
+        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "warn", 1.5, f"Multi-hop redirect chain detected ({max_hops} hops)."))
+    elif variants:
+        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "pass", 1.5))
+    else:
+        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "unverified", 1.5))
+
+    rb_st = robots.get("status")
+    items.append(check("robots_accessible", "technical_crawl", "robots.txt accessible (HTTP 200)", "pass" if rb_st == 200 else ("warn" if rb_st == 404 else "fail"), 1.0, f"status={rb_st}"))
+
+    sm_st = sm.get("root_status")
+    sm_cnt = sm.get("total_urls_sampled", 0)
+    if sm_st == 200 and sm_cnt > 0:
+        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "pass", 1.5, f"{sm_cnt} URLs sampled"))
+    elif sm_st == 200:
+        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "warn", 1.5, "Sitemap returned 200 with 0 URLs sampled."))
+    else:
+        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "fail", 1.5, f"status={sm_st}"))
+
+    susp = sm.get("suspicious_url_flags") or {}
+    if susp:
+        sev = "fail" if any(k in susp for k in ("test_page_or_product", "raw_elementor_slug", "demo_blog_slug")) else "warn"
+        items.append(check("sitemap_clean", "technical_crawl", "Sitemap free of test/demo/utility clutter", sev, 1.5, f"Flags: {', '.join(sorted(susp.keys()))}"))
+    elif sm_st == 200:
+        items.append(check("sitemap_clean", "technical_crawl", "Sitemap free of test/demo/utility clutter", "pass", 1.5))
+
+    if tls:
+        if tls.get("partial_chain_suspected") or (isinstance(tls.get("days_until_expiry"), int) and tls["days_until_expiry"] <= 0):
+            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "fail", 1.5, f"partial_chain={tls.get('partial_chain_suspected')}, days_left={tls.get('days_until_expiry')}"))
+        elif tls.get("expires_soon"):
+            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "warn", 1.5, f"Expires in {tls.get('days_until_expiry')} days."))
+        elif tls.get("openssl_verified"):
+            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "pass", 1.5, f"{tls.get('days_until_expiry')} days left"))
+        else:
+            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "unverified", 1.5))
+
+    sec_missing = hp.get("security_headers_missing")
+    if isinstance(sec_missing, list):
+        core_missing = [h for h in ("strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy") if h in sec_missing]
+        if len(core_missing) == 0:
+            items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "pass", 0.75))
+        elif len(core_missing) <= 2:
+            items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "warn", 0.75, f"Missing: {', '.join(core_missing)}"))
+        else:
+            items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "fail", 0.75, f"Missing: {', '.join(core_missing)}"))
+    else:
+        items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "unverified", 0.75, "Header scan missing from preflight.json."))
+
+    if html:
+        has_ga = bool(an.get("ga4") or an.get("gtm"))
+        items.append(check("analytics_tag", "technical_crawl", "GA4 or GTM tag detected on homepage", "pass" if has_ga else "warn", 1.0, "Account conversion firing still requires access." if has_ga else "No GA4/GTM tag detected in raw HTML; verify in rendered DOM."))
+    else:
+        items.append(check("analytics_tag", "technical_crawl", "GA4 or GTM tag detected on homepage", "unverified", 1.0, "Homepage HTML quick scan missing from preflight.json."))
+
+    # --- Pillar 2: Performance & CWV (Lab) ---
+    cc = str(cache.get("cache-control") or "").lower()
+    if any(t in cc for t in ("no-store", "no-cache")):
+        items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", "fail", 2.0, f"Cache-Control: {cache.get('cache-control')}"))
+    elif cc:
+        items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", "pass", 2.0, f"Cache-Control: {cache.get('cache-control')}"))
+    else:
+        items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", "unverified", 2.0))
+
+    items.append(check("lab_lcp_ttfb", "performance_cwv", "Lab LCP/TTFB within acceptable range", "unverified", 2.5, "Run browser/Lighthouse check to measure.", source="browser"))
+    items.append(check("lab_inp_cls", "performance_cwv", "Lab responsiveness & layout stability", "unverified", 2.0, "Run browser UX probe / DevTools check.", source="browser"))
+
+    # --- Pillar 3: On-Page & Content ---
+    if html:
+        t_len = html.get("title_length") or 0
+        if 15 <= t_len <= 65:
+            items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "pass", 1.5, f"{t_len} chars"))
+        elif t_len > 0:
+            items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "warn", 1.5, f"{t_len} chars (review rewrite triggers)"))
+        else:
+            items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "fail", 1.5, "Missing <title>"))
+
+        md_len = html.get("meta_description_length") or 0
+        items.append(check("meta_description", "onpage_content", "Homepage meta description present", "pass" if 70 <= md_len <= 170 else ("warn" if md_len > 0 else "fail"), 1.0, f"{md_len} chars"))
+
+        h1_c = html.get("h1_count") or 0
+        items.append(check("h1_structure", "onpage_content", "Single clear H1 on homepage", "pass" if h1_c == 1 else ("warn" if h1_c > 1 else "fail"), 1.5, f"h1_count={h1_c}"))
+
+        img_c = ql.get("img_count") or 0
+        img_miss = ql.get("img_missing_alt") or 0
+        if img_c > 0:
+            ratio = img_miss / img_c
+            items.append(check("img_alt_text", "onpage_content", "Meaningful homepage images have alt text", "pass" if ratio == 0 else ("warn" if ratio < 0.5 else "fail"), 1.0, f"{img_miss}/{img_c} missing alt"))
+    else:
+        items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "unverified", 1.5, "Homepage HTML quick scan missing."))
+        items.append(check("meta_description", "onpage_content", "Homepage meta description present", "unverified", 1.0, "Homepage HTML quick scan missing."))
+        items.append(check("h1_structure", "onpage_content", "Single clear H1 on homepage", "unverified", 1.5, "Homepage HTML quick scan missing."))
+
+    items.append(check("eeat_and_depth", "onpage_content", "Original expertise, depth & intent alignment", "unverified", 2.0, "Verify during live inspection.", source="browser"))
+
+    # --- Pillar 4: Structured Data & Schema ---
+    if html:
+        og_issues = html.get("og_image_issues") or []
+        items.append(check("og_image_clean", "structured_data", "og:image uses clean HTTPS production domain", "fail" if og_issues else ("pass" if html.get("og_image") else "warn"), 1.0, ", ".join(og_issues) if og_issues else ("present" if html.get("og_image") else "missing og:image")))
+    else:
+        items.append(check("og_image_clean", "structured_data", "og:image uses clean HTTPS production domain", "unverified", 1.0, "Homepage HTML quick scan missing."))
+    items.append(check("rendered_schema", "structured_data", "Rendered-DOM JSON-LD matches visible content", "unverified", 2.5, "Static HTML cannot verify JS-injected schema; confirm in browser.", source="browser"))
+
+    # --- Pillar 5: AI Search Access & Readiness ---
+    # Training bot blocks (GPTBot, ClaudeBot, Google-Extended, Applebot-Extended) are NEUTRAL policy choices, NOT penalized.
+    gb = ai_flat.get("Googlebot")
+    items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "fail" if gb == "disallowed_root" else ("pass" if gb else "unverified"), 2.5, f"Googlebot={gb}"))
+
+    search_bots = ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Applebot")
+    blocked_search = [b for b in search_bots if ai_flat.get(b) == "disallowed_root"]
+    if ai_flat:
+        items.append(check("ai_search_bots", "ai_search_readiness", "Live AI search/citation crawlers allowed", "pass" if not blocked_search else ("warn" if len(blocked_search) < len(search_bots) else "fail"), 2.0, f"Blocked: {', '.join(blocked_search)}" if blocked_search else "None blocked in robots.txt (CDN/WAF requires access)."))
+    else:
+        items.append(check("ai_search_bots", "ai_search_readiness", "Live AI search/citation crawlers allowed", "unverified", 2.0))
+
+    items.append(check("entity_and_fanout", "ai_search_readiness", "Clear entity, pricing/specs & decision-stage answers", "unverified", 2.0, "Assess during content & SERP review.", source="browser"))
+
+    # --- Pillar 6: UI/UX, Accessibility & CRO ---
+    if ql:
+        empty_h = ql.get("empty_href_links") or 0
+        hash_h = ql.get("hash_only_links") or 0
+        if empty_h > 0 or hash_h >= 3:
+            items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "fail", 1.5, f"empty={empty_h}, hash={hash_h}"))
+        elif hash_h > 0:
+            items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "warn", 1.5, f"hash={hash_h}"))
+        else:
+            items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "pass", 1.5))
+    else:
+        items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "unverified", 1.5, "Link scan missing from preflight.json."))
+
+    items.append(check("mobile_overflow_tap", "ux_accessibility_cro", "Mobile overflow, tap targets & focus checks", "unverified", 2.0, "Run Playwright UX/DOM probe at 390x844.", source="browser"))
+    items.append(check("three_answers_cta", "ux_accessibility_cro", "Three Answers Test & clear visible primary CTA", "unverified", 2.0, "Verify hero at desktop & phone width.", source="browser"))
+    items.append(check("conversion_flow", "ux_accessibility_cro", "Primary enquiry/checkout flow friction-free", "unverified", 2.0, "Walk funnel up to (never clicking) final submit.", source="browser"))
+
+    return items
+
+
+def merge_overrides(checks: list[dict], overrides_data: dict | list) -> list[dict]:
+    by_id = {c["id"]: c for c in checks}
+    incoming = overrides_data.get("checks", overrides_data) if isinstance(overrides_data, dict) else overrides_data
+    for ov in incoming:
+        if not isinstance(ov, dict) or "id" not in ov:
+            continue
+        cid = ov["id"]
+        if cid in by_id:
+            by_id[cid].update({k: v for k, v in ov.items() if k in ("status", "note", "weight", "label", "pillar")})
+            by_id[cid]["source"] = ov.get("source", "browser")
+        elif ov.get("pillar") in PILLAR_WEIGHTS:
+            c = check(cid, ov["pillar"], ov.get("label", cid), ov.get("status", "unverified"), float(ov.get("weight", 1.0)), ov.get("note", ""), ov.get("source", "browser"))
+            checks.append(c)
+            by_id[cid] = c
+    return checks
+
+
+def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | None = None) -> dict:
+    pillars: dict[str, dict] = {}
+    weighted_sum = 0.0
+    active_weight_total = 0.0
+    measured_total = 0
+    total_items = 0
+
+    for pid, pweight in PILLAR_WEIGHTS.items():
+        p_checks = [c for c in checks if c["pillar"] == pid and c["status"] != "not_applicable"]
+        measured = [c for c in p_checks if c["status"] in STATUS_SCORE]
+        total_items += len(p_checks)
+        measured_total += len(measured)
+
+        earned = sum(STATUS_SCORE[c["status"]] * float(c.get("weight", 1.0)) for c in measured)
+        possible = sum(float(c.get("weight", 1.0)) for c in measured)
+        p_score = round((earned / possible) * 100, 1) if possible > 0 else None
+
+        pillars[pid] = {
+            "label": PILLAR_LABELS[pid],
+            "weight_pct": round(pweight * 100),
+            "score": p_score,
+            "grade": grade_band(p_score),
+            "measured_checks": len(measured),
+            "total_checks": len(p_checks),
+        }
+        if p_score is not None:
+            weighted_sum += p_score * pweight
+            active_weight_total += pweight
+
+    overall = round(weighted_sum / active_weight_total, 1) if active_weight_total > 0 else None
+    delta = None
+    if previous and isinstance(previous.get("overall_score"), (int, float)) and overall is not None:
+        delta = round(overall - previous["overall_score"], 1)
+
+    top_fixes = []
+    for c in checks:
+        if c["status"] in ("fail", "warn"):
+            loss = (1.0 - STATUS_SCORE[c["status"]]) * float(c.get("weight", 1.0)) * PILLAR_WEIGHTS.get(c["pillar"], 0.1) * 100
+            top_fixes.append({
+                "id": c["id"],
+                "pillar": PILLAR_LABELS.get(c["pillar"], c["pillar"]),
+                "label": c["label"],
+                "status": c["status"],
+                "impact_points_est": round(loss, 1),
+                "note": c.get("note", ""),
+            })
+    top_fixes.sort(key=lambda x: (-x["impact_points_est"], x["status"] != "fail"))
+
+    return {
+        "domain": domain,
+        "overall_score": overall,
+        "grade": grade_band(overall),
+        "delta_vs_previous": delta,
+        "measured_checks": measured_total,
+        "total_checks": total_items,
+        "coverage": f"{measured_total}/{total_items} checks measured",
+        "rubric_disclaimer": RUBRIC_DISCLAIMER,
+        "pillars": pillars,
+        "top_fixes": top_fixes[:8],
+        "checks": checks,
+    }
+
+
+def render_markdown(sc: dict) -> str:
+    delta_str = ""
+    if sc.get("delta_vs_previous") is not None:
+        d = sc["delta_vs_previous"]
+        delta_str = f" (`{'+' if d >= 0 else ''}{d}` vs. previous)"
+    lines = [
+        f"# Audit Health Scorecard: {sc['domain'] or 'Website'}",
+        "",
+        f"**Overall Rubric Score:** **{sc['overall_score']} / 100** (Grade `{sc['grade']}`){delta_str}  ",
+        f"**Measurement Coverage:** `{sc['coverage']}` *(unverified checks excluded from denominator)*",
+        "",
+        "| Pillar | Weight | Score | Grade | Coverage |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for p in sc["pillars"].values():
+        sc_txt = f"{p['score']}/100" if p["score"] is not None else "Unverified"
+        lines.append(f"| {p['label']} | {p['weight_pct']}% | {sc_txt} | `{p['grade']}` | `{p['measured_checks']}/{p['total_checks']}` |")
+
+    if sc["top_fixes"]:
+        lines += ["", "## Top Priority Fixes (By Weighted Rubric Recovery)", ""]
+        for i, fx in enumerate(sc["top_fixes"][:5], 1):
+            note = f" ({fx['note']})" if fx["note"] else ""
+            lines.append(f"{i}. **[{fx['status'].upper()}] {fx['label']}** ({fx['pillar']}){note}")
+
+    lines += ["", f"*{sc['rubric_disclaimer']}*", ""]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Compute deterministic Audit Health Scorecard.")
+    ap.add_argument("preflight_json", help="Path to preflight.json")
+    ap.add_argument("--checks", help="Optional JSON file overriding/adding browser-verified check statuses")
+    ap.add_argument("--previous", help="Optional prior scorecard.json for delta calculation")
+    ap.add_argument("--out", help="Optional path to write scorecard.json instead of stdout")
+    ap.add_argument("--markdown", help="Optional path to write Markdown scorecard summary")
+    args = ap.parse_args()
+
+    pf = json.loads(Path(args.preflight_json).read_text(encoding="utf-8"))
+    domain = pf.get("canonical_domain_key") or pf.get("input_url", "")
+    checks = seed_checks_from_preflight(pf)
+
+    if args.checks:
+        overrides = json.loads(Path(args.checks).read_text(encoding="utf-8"))
+        checks = merge_overrides(checks, overrides)
+
+    prev = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else None
+    sc = compute_scorecard(checks, domain=domain, previous=prev)
+
+    if args.markdown:
+        Path(args.markdown).write_text(render_markdown(sc), encoding="utf-8")
+
+    payload = json.dumps(sc, indent=2)
+    if args.out:
+        Path(args.out).write_text(payload + "\n", encoding="utf-8")
+    else:
+        print(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
