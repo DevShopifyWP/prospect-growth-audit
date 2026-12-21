@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -13,6 +14,77 @@ import _rules  # noqa: E402
 
 VALID_STATUSES = frozenset({"pass", "warn", "fail", "unverified", "not_applicable"})
 MAX_CHECK_WEIGHT = 5.0
+
+
+@dataclass(frozen=True)
+class CheckSpec:
+    id: str
+    pillar: str
+    label: str
+    weight: float
+    source: str = "preflight"
+    applies_to: tuple[str, ...] = ("all",)
+
+
+CHECK_SPECS: tuple[CheckSpec, ...] = (
+    # Technical & Crawl
+    CheckSpec("http_200_home", "technical_crawl", "Homepage returns HTTP 200", 2.0, "preflight"),
+    CheckSpec("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", 1.5, "preflight"),
+    CheckSpec("robots_accessible", "technical_crawl", "robots.txt accessible or absent (200/404)", 1.0, "preflight"),
+    CheckSpec("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", 1.5, "preflight"),
+    CheckSpec("sitemap_clean", "technical_crawl", "Sitemap free of test/demo/utility clutter", 1.5, "preflight"),
+    CheckSpec("tls_health", "technical_crawl", "TLS certificate valid with full chain", 1.5, "preflight"),
+    CheckSpec("security_headers", "technical_crawl", "Baseline security headers present", 0.75, "preflight"),
+    CheckSpec("analytics_tag", "technical_crawl", "GA4 or GTM tag detected on homepage", 1.0, "preflight"),
+    # Performance & Core Web Vitals
+    CheckSpec("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", 1.0, "preflight"),
+    CheckSpec("lab_lcp_ttfb", "performance_cwv", "Lab LCP/TTFB within acceptable range", 2.5, "browser"),
+    CheckSpec("lab_inp_cls", "performance_cwv", "Lab responsiveness & layout stability", 2.0, "browser"),
+    CheckSpec("field_lcp", "performance_cwv", "Field LCP (real users, CrUX)", 2.5, "crux"),
+    CheckSpec("field_inp", "performance_cwv", "Field INP (real users, CrUX)", 2.5, "crux"),
+    CheckSpec("field_cls", "performance_cwv", "Field CLS (real users, CrUX)", 2.0, "crux"),
+    # On-Page & Content
+    CheckSpec("title_tag", "onpage_content", "Unique, descriptive homepage title tag", 1.5, "preflight"),
+    CheckSpec("meta_description", "onpage_content", "Homepage meta description present", 1.0, "preflight"),
+    CheckSpec("h1_structure", "onpage_content", "Single clear H1 on homepage", 1.5, "preflight"),
+    CheckSpec("img_alt_text", "onpage_content", "Meaningful homepage images have alt text", 1.0, "preflight"),
+    CheckSpec("eeat_and_depth", "onpage_content", "Original expertise, depth & intent alignment", 2.0, "browser"),
+    # Structured Data & Schema
+    CheckSpec("og_image_clean", "structured_data", "og:image uses clean HTTPS production domain", 1.0, "preflight"),
+    CheckSpec("rendered_schema", "structured_data", "Rendered-DOM JSON-LD matches visible content", 2.5, "browser"),
+    # AI Search Access & Readiness
+    CheckSpec("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", 2.5, "preflight"),
+    CheckSpec("ai_search_bots", "ai_search_readiness", "Live AI search/citation crawlers allowed", 2.0, "preflight"),
+    CheckSpec("entity_and_fanout", "ai_search_readiness", "Clear entity, pricing/specs & decision-stage answers", 2.0, "browser"),
+    # UI/UX, Accessibility & CRO
+    CheckSpec("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", 1.5, "preflight"),
+    CheckSpec("mobile_overflow_tap", "ux_accessibility_cro", "Mobile overflow, tap targets & focus checks", 2.0, "browser"),
+    CheckSpec("three_answers_cta", "ux_accessibility_cro", "Three Answers Test & clear visible primary CTA", 2.0, "browser"),
+    CheckSpec("conversion_flow", "ux_accessibility_cro", "Primary enquiry/checkout flow friction-free", 2.0, "browser"),
+    # Crawl checks
+    CheckSpec("crawl_error_pages", "technical_crawl", "Site crawl free of 4xx/5xx error pages", 2.0, "crawl"),
+    CheckSpec("crawl_broken_links", "technical_crawl", "No broken internal links found in crawl", 2.0, "crawl"),
+    CheckSpec("crawl_sitemap_clean", "technical_crawl", "Sitemap URLs return 200, unblocked, and linked", 1.5, "crawl"),
+    CheckSpec("crawl_meta_dupes", "onpage_content", "Unique titles, meta descriptions & H1s across crawl", 2.0, "crawl"),
+    CheckSpec("crawl_short_pages_review", "onpage_content", "Short pages flagged for manual review (unscored)", 0.0, "crawl"),
+    CheckSpec("crawl_jsonld_errors", "structured_data", "Crawl free of invalid/staging JSON-LD blocks", 1.5, "crawl"),
+)
+
+CHECK_REGISTRY: dict[str, CheckSpec] = {spec.id: spec for spec in CHECK_SPECS}
+
+
+def make_check(cid: str, status: str, note: str = "", source: str | None = None) -> dict:
+    """Instantiate a check dict from the authoritative CHECK_REGISTRY."""
+    spec = CHECK_REGISTRY[cid]
+    return {
+        "id": spec.id,
+        "pillar": spec.pillar,
+        "label": spec.label,
+        "status": status,
+        "weight": spec.weight,
+        "note": note,
+        "source": source if source is not None else spec.source,
+    }
 
 
 def _load_scoring_config() -> dict:
@@ -108,18 +180,18 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
 
     # --- Pillar 1: Technical & Crawl ---
     st = hp.get("final_status")
-    items.append(check("http_200_home", "technical_crawl", "Homepage returns HTTP 200", "pass" if st == 200 else ("fail" if st is not None else "unverified"), 2.0, f"status={st}"))
+    items.append(make_check("http_200_home", "pass" if st == 200 else ("fail" if st is not None else "unverified"), f"status={st}"))
 
     all_https = all(v.get("enforces_https") for v in variants) if variants else None
     max_hops = max((v.get("redirect_count") or 0 for v in variants), default=0)
     if all_https is False:
-        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "fail", 1.5, "At least one variant failed to reach HTTPS."))
+        items.append(make_check("https_variants", "fail", "At least one variant failed to reach HTTPS."))
     elif variants and max_hops > 1:
-        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "warn", 1.5, f"Multi-hop redirect chain detected ({max_hops} hops)."))
+        items.append(make_check("https_variants", "warn", f"Multi-hop redirect chain detected ({max_hops} hops)."))
     elif variants:
-        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "pass", 1.5))
+        items.append(make_check("https_variants", "pass"))
     else:
-        items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "unverified", 1.5))
+        items.append(make_check("https_variants", "unverified"))
 
     rb_st = robots.get("status")
     if rb_st is None:
@@ -130,53 +202,53 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
         rb_status, rb_note = "pass", "status=404 (treated as no crawl restrictions by Google)"
     else:
         rb_status, rb_note = "fail", f"status={rb_st}"
-    items.append(check("robots_accessible", "technical_crawl", "robots.txt accessible or absent (200/404)", rb_status, 1.0, rb_note))
+    items.append(make_check("robots_accessible", rb_status, rb_note))
 
     sm_st = sm.get("root_status")
     sm_cnt = sm.get("total_urls_sampled", 0)
     if sm_st is None:
-        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "unverified", 1.5, "status=None (sitemap check missing or unreachable)"))
+        items.append(make_check("sitemap_health", "unverified", "status=None (sitemap check missing or unreachable)"))
     elif sm_st == 200 and sm_cnt > 0:
-        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "pass", 1.5, f"{sm_cnt} URLs sampled"))
+        items.append(make_check("sitemap_health", "pass", f"{sm_cnt} URLs sampled"))
     elif sm_st == 200:
-        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "warn", 1.5, "Sitemap returned 200 with 0 URLs sampled."))
+        items.append(make_check("sitemap_health", "warn", "Sitemap returned 200 with 0 URLs sampled."))
     else:
-        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "fail", 1.5, f"status={sm_st}"))
+        items.append(make_check("sitemap_health", "fail", f"status={sm_st}"))
 
     susp = sm.get("suspicious_url_flags") or {}
     if susp:
         sev = "fail" if any(k in susp for k in ("test_page_or_product", "raw_elementor_slug", "demo_blog_slug")) else "warn"
-        items.append(check("sitemap_clean", "technical_crawl", "Sitemap free of test/demo/utility clutter", sev, 1.5, f"Flags: {', '.join(sorted(susp.keys()))}"))
+        items.append(make_check("sitemap_clean", sev, f"Flags: {', '.join(sorted(susp.keys()))}"))
     elif sm_st == 200:
-        items.append(check("sitemap_clean", "technical_crawl", "Sitemap free of test/demo/utility clutter", "pass", 1.5))
+        items.append(make_check("sitemap_clean", "pass"))
 
     if tls:
         if tls.get("partial_chain_suspected") or (isinstance(tls.get("days_until_expiry"), int) and tls["days_until_expiry"] <= 0):
-            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "fail", 1.5, f"partial_chain={tls.get('partial_chain_suspected')}, days_left={tls.get('days_until_expiry')}"))
+            items.append(make_check("tls_health", "fail", f"partial_chain={tls.get('partial_chain_suspected')}, days_left={tls.get('days_until_expiry')}"))
         elif tls.get("expires_soon"):
-            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "warn", 1.5, f"Expires in {tls.get('days_until_expiry')} days."))
+            items.append(make_check("tls_health", "warn", f"Expires in {tls.get('days_until_expiry')} days."))
         elif tls.get("openssl_verified"):
-            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "pass", 1.5, f"{tls.get('days_until_expiry')} days left"))
+            items.append(make_check("tls_health", "pass", f"{tls.get('days_until_expiry')} days left"))
         else:
-            items.append(check("tls_health", "technical_crawl", "TLS certificate valid with full chain", "unverified", 1.5))
+            items.append(make_check("tls_health", "unverified"))
 
     sec_missing = hp.get("security_headers_missing")
     if isinstance(sec_missing, list):
         core_missing = [h for h in ("strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy") if h in sec_missing]
         if len(core_missing) == 0:
-            items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "pass", 0.75))
+            items.append(make_check("security_headers", "pass"))
         elif len(core_missing) <= 2:
-            items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "warn", 0.75, f"Missing: {', '.join(core_missing)}"))
+            items.append(make_check("security_headers", "warn", f"Missing: {', '.join(core_missing)}"))
         else:
-            items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "fail", 0.75, f"Missing: {', '.join(core_missing)}"))
+            items.append(make_check("security_headers", "fail", f"Missing: {', '.join(core_missing)}"))
     else:
-        items.append(check("security_headers", "technical_crawl", "Baseline security headers present", "unverified", 0.75, "Header scan missing from preflight.json."))
+        items.append(make_check("security_headers", "unverified", "Header scan missing from preflight.json."))
 
     if html:
         has_ga = bool(an.get("ga4") or an.get("gtm"))
-        items.append(check("analytics_tag", "technical_crawl", "GA4 or GTM tag detected on homepage", "pass" if has_ga else "warn", 1.0, "Account conversion firing still requires access." if has_ga else "No GA4/GTM tag detected in raw HTML; verify in rendered DOM."))
+        items.append(make_check("analytics_tag", "pass" if has_ga else "warn", "Account conversion firing still requires access." if has_ga else "No GA4/GTM tag detected in raw HTML; verify in rendered DOM."))
     else:
-        items.append(check("analytics_tag", "technical_crawl", "GA4 or GTM tag detected on homepage", "unverified", 1.0, "Homepage HTML quick scan missing from preflight.json."))
+        items.append(make_check("analytics_tag", "unverified", "Homepage HTML quick scan missing from preflight.json."))
 
     # --- Pillar 2: Performance & Core Web Vitals ---
     cc_raw = cache.get("cache-control")
@@ -189,46 +261,46 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
         cc_note = f"Cache-Control: {cc_raw}"
     else:
         cc_note = "Cache-Control header absent"
-    items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", cc_status, 1.0, cc_note))
+    items.append(make_check("page_caching", cc_status, cc_note))
 
-    items.append(check("lab_lcp_ttfb", "performance_cwv", "Lab LCP/TTFB within acceptable range", "unverified", 2.5, "Run browser/Lighthouse check to measure.", source="browser"))
-    items.append(check("lab_inp_cls", "performance_cwv", "Lab responsiveness & layout stability", "unverified", 2.0, "Run browser UX probe / DevTools check.", source="browser"))
+    items.append(make_check("lab_lcp_ttfb", "unverified", "Run browser/Lighthouse check to measure."))
+    items.append(make_check("lab_inp_cls", "unverified", "Run browser UX probe / DevTools check."))
 
     # --- Pillar 3: On-Page & Content ---
     if html:
         t_len = html.get("title_length") or 0
         if 15 <= t_len <= 65:
-            items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "pass", 1.5, f"{t_len} chars"))
+            items.append(make_check("title_tag", "pass", f"{t_len} chars"))
         elif t_len > 0:
-            items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "warn", 1.5, f"{t_len} chars (review rewrite triggers)"))
+            items.append(make_check("title_tag", "warn", f"{t_len} chars (review rewrite triggers)"))
         else:
-            items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "fail", 1.5, "Missing <title>"))
+            items.append(make_check("title_tag", "fail", "Missing <title>"))
 
         md_len = html.get("meta_description_length") or 0
-        items.append(check("meta_description", "onpage_content", "Homepage meta description present", "pass" if 70 <= md_len <= 170 else ("warn" if md_len > 0 else "fail"), 1.0, f"{md_len} chars"))
+        items.append(make_check("meta_description", "pass" if 70 <= md_len <= 170 else ("warn" if md_len > 0 else "fail"), f"{md_len} chars"))
 
         h1_c = html.get("h1_count") or 0
-        items.append(check("h1_structure", "onpage_content", "Single clear H1 on homepage", "pass" if h1_c == 1 else ("warn" if h1_c > 1 else "fail"), 1.5, f"h1_count={h1_c}"))
+        items.append(make_check("h1_structure", "pass" if h1_c == 1 else ("warn" if h1_c > 1 else "fail"), f"h1_count={h1_c}"))
 
         img_c = ql.get("img_count") or 0
         img_miss = ql.get("img_missing_alt") or 0
         if img_c > 0:
             ratio = img_miss / img_c
-            items.append(check("img_alt_text", "onpage_content", "Meaningful homepage images have alt text", "pass" if ratio == 0 else ("warn" if ratio < 0.5 else "fail"), 1.0, f"{img_miss}/{img_c} missing alt"))
+            items.append(make_check("img_alt_text", "pass" if ratio == 0 else ("warn" if ratio < 0.5 else "fail"), f"{img_miss}/{img_c} missing alt"))
     else:
-        items.append(check("title_tag", "onpage_content", "Unique, descriptive homepage title tag", "unverified", 1.5, "Homepage HTML quick scan missing."))
-        items.append(check("meta_description", "onpage_content", "Homepage meta description present", "unverified", 1.0, "Homepage HTML quick scan missing."))
-        items.append(check("h1_structure", "onpage_content", "Single clear H1 on homepage", "unverified", 1.5, "Homepage HTML quick scan missing."))
+        items.append(make_check("title_tag", "unverified", "Homepage HTML quick scan missing."))
+        items.append(make_check("meta_description", "unverified", "Homepage HTML quick scan missing."))
+        items.append(make_check("h1_structure", "unverified", "Homepage HTML quick scan missing."))
 
-    items.append(check("eeat_and_depth", "onpage_content", "Original expertise, depth & intent alignment", "unverified", 2.0, "Verify during live inspection.", source="browser"))
+    items.append(make_check("eeat_and_depth", "unverified", "Verify during live inspection."))
 
     # --- Pillar 4: Structured Data & Schema ---
     if html:
         og_issues = html.get("og_image_issues") or []
-        items.append(check("og_image_clean", "structured_data", "og:image uses clean HTTPS production domain", "fail" if og_issues else ("pass" if html.get("og_image") else "warn"), 1.0, ", ".join(og_issues) if og_issues else ("present" if html.get("og_image") else "missing og:image")))
+        items.append(make_check("og_image_clean", "fail" if og_issues else ("pass" if html.get("og_image") else "warn"), ", ".join(og_issues) if og_issues else ("present" if html.get("og_image") else "missing og:image")))
     else:
-        items.append(check("og_image_clean", "structured_data", "og:image uses clean HTTPS production domain", "unverified", 1.0, "Homepage HTML quick scan missing."))
-    items.append(check("rendered_schema", "structured_data", "Rendered-DOM JSON-LD matches visible content", "unverified", 2.5, "Static HTML cannot verify JS-injected schema; confirm in browser.", source="browser"))
+        items.append(make_check("og_image_clean", "unverified", "Homepage HTML quick scan missing."))
+    items.append(make_check("rendered_schema", "unverified", "Static HTML cannot verify JS-injected schema; confirm in browser."))
 
     # --- Pillar 5: AI Search Access & Readiness ---
     # Training bot blocks (GPTBot, ClaudeBot, Google-Extended, Applebot-Extended) are NEUTRAL policy choices, NOT penalized.
@@ -236,43 +308,43 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
     gb_blocked_sample = robots.get("googlebot_blocked_sample") or []
     gb_sample_checked = int(robots.get("googlebot_sample_checked") or 0)
     if gb == "disallowed_root":
-        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "fail", 2.5, f"Googlebot={gb}"))
+        items.append(make_check("googlebot_allowed", "fail", f"Googlebot={gb}"))
     elif gb_blocked_sample:
         ratio = len(gb_blocked_sample) / max(1, gb_sample_checked)
         sev = "fail" if (len(gb_blocked_sample) >= 3 or ratio >= 0.25) else "warn"
         sample_lbl = f"{len(gb_blocked_sample)}/{gb_sample_checked}" if gb_sample_checked else str(len(gb_blocked_sample))
-        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", sev, 2.5, f"Sample-based: {sample_lbl} URL(s) blocked for Googlebot in robots.txt"))
+        items.append(make_check("googlebot_allowed", sev, f"Sample-based: {sample_lbl} URL(s) blocked for Googlebot in robots.txt"))
     elif gb:
         note = f"Googlebot={gb}" + (f" ({gb_sample_checked} sampled URLs allowed)" if gb_sample_checked else "")
-        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "pass", 2.5, note))
+        items.append(make_check("googlebot_allowed", "pass", note))
     else:
-        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "unverified", 2.5, f"Googlebot={gb}"))
+        items.append(make_check("googlebot_allowed", "unverified", f"Googlebot={gb}"))
 
     search_bots = ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Applebot")
     blocked_search = [b for b in search_bots if ai_flat.get(b) == "disallowed_root"]
     if ai_flat:
-        items.append(check("ai_search_bots", "ai_search_readiness", "Live AI search/citation crawlers allowed", "pass" if not blocked_search else ("warn" if len(blocked_search) < len(search_bots) else "fail"), 2.0, f"Blocked: {', '.join(blocked_search)}" if blocked_search else "None blocked in robots.txt (CDN/WAF requires access)."))
+        items.append(make_check("ai_search_bots", "pass" if not blocked_search else ("warn" if len(blocked_search) < len(search_bots) else "fail"), f"Blocked: {', '.join(blocked_search)}" if blocked_search else "None blocked in robots.txt (CDN/WAF requires access)."))
     else:
-        items.append(check("ai_search_bots", "ai_search_readiness", "Live AI search/citation crawlers allowed", "unverified", 2.0))
+        items.append(make_check("ai_search_bots", "unverified"))
 
-    items.append(check("entity_and_fanout", "ai_search_readiness", "Clear entity, pricing/specs & decision-stage answers", "unverified", 2.0, "Assess during content & SERP review.", source="browser"))
+    items.append(make_check("entity_and_fanout", "unverified", "Assess during content & SERP review."))
 
     # --- Pillar 6: UI/UX, Accessibility & CRO ---
     if ql:
         empty_h = ql.get("empty_href_links") or 0
         hash_h = ql.get("hash_only_links") or 0
         if empty_h > 0 or hash_h >= 3:
-            items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "fail", 1.5, f"empty={empty_h}, hash={hash_h}"))
+            items.append(make_check("dead_links_home", "fail", f"empty={empty_h}, hash={hash_h}"))
         elif hash_h > 0:
-            items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "warn", 1.5, f"hash={hash_h}"))
+            items.append(make_check("dead_links_home", "warn", f"hash={hash_h}"))
         else:
-            items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "pass", 1.5))
+            items.append(make_check("dead_links_home", "pass"))
     else:
-        items.append(check("dead_links_home", "ux_accessibility_cro", "Homepage free of empty/dead `#` links", "unverified", 1.5, "Link scan missing from preflight.json."))
+        items.append(make_check("dead_links_home", "unverified", "Link scan missing from preflight.json."))
 
-    items.append(check("mobile_overflow_tap", "ux_accessibility_cro", "Mobile overflow, tap targets & focus checks", "unverified", 2.0, "Run Playwright UX/DOM probe at 390x844.", source="browser"))
-    items.append(check("three_answers_cta", "ux_accessibility_cro", "Three Answers Test & clear visible primary CTA", "unverified", 2.0, "Verify hero at desktop & phone width.", source="browser"))
-    items.append(check("conversion_flow", "ux_accessibility_cro", "Primary enquiry/checkout flow friction-free", "unverified", 2.0, "Walk funnel up to (never clicking) final submit.", source="browser"))
+    items.append(make_check("mobile_overflow_tap", "unverified", "Run Playwright UX/DOM probe at 390x844."))
+    items.append(make_check("three_answers_cta", "unverified", "Verify hero at desktop & phone width."))
+    items.append(make_check("conversion_flow", "unverified", "Walk funnel up to (never clicking) final submit."))
 
     return items
 
@@ -284,10 +356,10 @@ def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
     pages = max(1, int(s.get("pages_crawled") or 0))
 
     err_pg = int(ic.get("error_pages_4xx_5xx") or 0)
-    checks.append(check("crawl_error_pages", "technical_crawl", "Site crawl free of 4xx/5xx error pages", "pass" if err_pg == 0 else ("warn" if err_pg <= 2 else "fail"), 2.0, f"{err_pg} error page(s) across {pages} crawled", source="crawl"))
+    checks.append(make_check("crawl_error_pages", "pass" if err_pg == 0 else ("warn" if err_pg <= 2 else "fail"), f"{err_pg} error page(s) across {pages} crawled"))
 
     brk = int(ic.get("broken_internal_links") or 0)
-    checks.append(check("crawl_broken_links", "technical_crawl", "No broken internal links found in crawl", "pass" if brk == 0 else "fail", 2.0, f"{brk} broken internal link(s)", source="crawl"))
+    checks.append(make_check("crawl_broken_links", "pass" if brk == 0 else "fail", f"{brk} broken internal link(s)"))
 
     sm_bad = int(ic.get("sitemap_urls_non_200") or 0) + int(ic.get("robots_blocked_sitemap_urls") or 0)
     orphan_eval = s.get("orphan_check_evaluated")
@@ -298,7 +370,7 @@ def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
         orph = int(ic.get("orphan_sitemap_urls") or 0)
         sm_status = "pass" if (sm_bad == 0 and orph == 0) else ("fail" if sm_bad > 0 else "warn")
         sm_note = f"non200/blocked={sm_bad}, orphan={orph}"
-    checks.append(check("crawl_sitemap_clean", "technical_crawl", "Sitemap URLs return 200, unblocked, and linked", sm_status, 1.5, sm_note, source="crawl"))
+    checks.append(make_check("crawl_sitemap_clean", sm_status, sm_note))
 
     meta_issues = (
         int(ic.get("missing_titles") or 0)
@@ -307,16 +379,15 @@ def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
         + int(ic.get("missing_h1") or 0)
     )
     meta_st = "pass" if meta_issues == 0 else ("warn" if meta_issues <= max(2, pages // 10) else "fail")
-    checks.append(check("crawl_meta_dupes", "onpage_content", "Unique titles, meta descriptions & H1s across crawl", meta_st, 2.0, f"{meta_issues} title/meta/H1 issue(s)", source="crawl"))
+    checks.append(make_check("crawl_meta_dupes", meta_st, f"{meta_issues} title/meta/H1 issue(s)"))
 
-    # Short pages are surfaced for manual review only (not scored — word count is not a Google thin-content metric).
     short_cnt = ic.get("short_pages_under_50_words_review")
     if short_cnt is None:
         short_cnt = ic.get("thin_pages_under_200_words") or 0
-    checks.append(check("crawl_short_pages_review", "onpage_content", "Short pages flagged for manual review (unscored)", "not_applicable", 0.0, f"{short_cnt}/{pages} page(s) flagged for manual review", source="crawl"))
+    checks.append(make_check("crawl_short_pages_review", "not_applicable", f"{short_cnt}/{pages} page(s) flagged for manual review"))
 
     inv_ld = int(ic.get("invalid_json_ld_pages") or 0) + int(ic.get("staging_schema_pages") or 0)
-    checks.append(check("crawl_jsonld_errors", "structured_data", "Crawl free of invalid/staging JSON-LD blocks", "pass" if inv_ld == 0 else "fail", 1.5, f"{inv_ld} page(s) with invalid or staging JSON-LD", source="crawl"))
+    checks.append(make_check("crawl_jsonld_errors", "pass" if inv_ld == 0 else "fail", f"{inv_ld} page(s) with invalid or staging JSON-LD"))
     return checks
 
 
@@ -614,38 +685,17 @@ def render_markdown(sc: dict) -> str:
 
 
 def list_known_checks() -> list[dict]:
-    """Return catalog of all seeded, crawl, schema-report, and CrUX check IDs."""
-    sample_pf = {
-        "homepage_trace": {"final_status": 200, "cache_and_server_headers": {}, "security_headers_missing": []},
-        "host_variant_matrix": [{"enforces_https": True}],
-        "tls_check": {"openssl_verified": True},
-        "robots_txt": {"status": 200, "ai_crawler_policy": {"google_search": {"Googlebot": "allowed_root"}}},
-        "sitemap_check": {"root_status": 200, "total_urls_sampled": 1},
-        "homepage_html_quick_scan": {"quick_link_and_media_signals": {"img_count": 1, "img_missing_alt": 0}},
-    }
-    catalog = seed_checks_from_preflight(sample_pf)
-    catalog = apply_crawl_checks(catalog, {"summary": {"pages_crawled": 1, "issue_counts": {}}})
-    catalog = apply_psi_checks(
-        catalog,
-        {
-            "status": "ok",
-            "field_data_available": True,
-            "crux_field_metrics": {
-                "LCP_ms": {"category": "FAST"},
-                "INP_ms": {"category": "FAST"},
-                "CLS": {"category": "FAST"},
-            },
-        },
-    )
+    """Return authoritative catalog directly from CHECK_REGISTRY."""
     return [
         {
-            "id": c["id"],
-            "pillar": c["pillar"],
-            "label": c["label"],
-            "default_weight": c["weight"],
-            "default_source": c["source"],
+            "id": spec.id,
+            "pillar": spec.pillar,
+            "label": spec.label,
+            "default_weight": spec.weight,
+            "default_source": spec.source,
+            "applies_to": list(spec.applies_to),
         }
-        for c in catalog
+        for spec in CHECK_SPECS
     ]
 
 
