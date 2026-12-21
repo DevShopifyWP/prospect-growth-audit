@@ -455,7 +455,17 @@ def main() -> int:
     audit_path = Path(args.audit_path) if args.audit_path else base_dir / "client-audit.md"
     email_path = Path(args.email_path) if args.email_path else base_dir / "cold-email.md"
 
-    for req_name in REQUIRED_FILES_BY_MODE.get(args.mode, ()):
+    required_files = list(REQUIRED_FILES_BY_MODE.get(args.mode, ()))
+    manifest_path = base_dir / "audit-manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(manifest_data.get("expected_deliverables"), list) and manifest_data["expected_deliverables"]:
+                required_files = [str(x) for x in manifest_data["expected_deliverables"]]
+        except Exception as e:
+            all_errors.append(f"audit-manifest.json: Invalid JSON ({e}).")
+
+    for req_name in required_files:
         if not (base_dir / req_name).exists():
             msg = f"Missing required file for mode `{args.mode}`: {base_dir / req_name}"
             if req_name == "client-audit.md" and args.audit_path and Path(args.audit_path).exists():
