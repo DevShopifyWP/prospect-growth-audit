@@ -312,6 +312,7 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
         if sets_differ:
             add_event(events, "INFO", "coverage_changed", prev.get("coverage_measured"), curr.get("coverage_measured"), f"Measured check sets differ ({lfl_cnt} shared); score delta computed like-for-like only.")
         else:
+            delta_to_report: float | None = None
             if lfl_delta is not None:
                 delta_to_report = lfl_delta
             else:
