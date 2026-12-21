@@ -1,0 +1,18 @@
+{
+  "version": "1.0.0",
+  "note": "Conservative challenge-page fingerprints for Bot Probe v2. Validate against real WAF/CDN challenge pages before expanding.",
+  "challenge_headers": [
+    "cf-mitigated",
+    "x-datadome",
+    "x-sucuri-block"
+  ],
+  "body_markers": [
+    "just a moment...",
+    "checking your browser before accessing",
+    "verify you are human",
+    "attention required! | cloudflare",
+    "g-recaptcha",
+    "h-captcha",
+    "cf-turnstile"
+  ]
+}

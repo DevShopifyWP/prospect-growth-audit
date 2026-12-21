@@ -443,6 +443,7 @@ def build_site_report(
     short_pages_review, noindex_pages, non_self_canonical, missing_canonical = [], [], [], []
     deep_pages, invalid_schema_pages, staging_schema_pages, missing_alt_pages = [], [], [], []
     missing_lang_pages, error_pages, sitemap_non_200 = [], [], []
+    indexability_conflicts: list[dict] = []
 
     for pg in pages:
         u = pg["url"]
@@ -471,6 +472,12 @@ def build_site_report(
         is_noindex = "noindex" in str(pg.get("meta_robots") or "").lower() or "noindex" in str(pg.get("x_robots_tag") or "").lower()
         if is_noindex:
             noindex_pages.append(u)
+            if u in sitemap_urls:
+                indexability_conflicts.append({"url": u, "reason": "noindex_in_sitemap"})
+            if pg.get("robots_blocked"):
+                indexability_conflicts.append({"url": u, "reason": "robots_blocked_with_noindex"})
+        if u in sitemap_urls and pg.get("redirect_hops", 0) > 0:
+            indexability_conflicts.append({"url": u, "reason": "redirecting_sitemap_url"})
         can_res = pg.get("canonical_resolved")
         final_norm = canonicalize_crawl_url(pg.get("final_url", u))
         if not can_res:
@@ -478,6 +485,8 @@ def build_site_report(
                 missing_canonical.append(u)
         elif can_res.rstrip("/") != final_norm.rstrip("/"):
             non_self_canonical.append({"url": u, "canonical": pg.get("canonical"), "canonical_resolved": can_res})
+            if u in sitemap_urls:
+                indexability_conflicts.append({"url": u, "reason": "non_self_canonical_in_sitemap", "canonical": can_res})
         if not pg.get("html_lang"):
             missing_lang_pages.append(u)
         if (pg.get("depth") or 0) > 3:
@@ -549,6 +558,7 @@ def build_site_report(
         "hreflang_missing_self_reference": hreflang_missing_self,
         "hreflang_missing_x_default": hreflang_missing_x_default,
         "orphan_sitemap_urls": orphan_sitemap,
+        "indexability_conflicts": indexability_conflicts,
         "deep_pages_over_3_clicks": deep_pages,
         "invalid_json_ld_pages": invalid_schema_pages,
         "staging_schema_pages": staging_schema_pages,
@@ -563,6 +573,7 @@ def build_site_report(
         "hreflang_missing_self_reference",
         "hreflang_missing_x_default",
         "orphan_sitemap_urls",
+        "indexability_conflicts",
     }
     issue_counts: dict[str, int | None] = {k: len(v) for k, v in raw_issues.items()}
     if not orphan_check_evaluated:
@@ -650,6 +661,7 @@ def render_markdown(report: dict) -> str:
         ("hreflang_missing_self_reference", "`hreflang` missing self-reference"),
         ("hreflang_missing_x_default", "`hreflang` missing `x-default`"),
         ("orphan_sitemap_urls", "Orphan sitemap URLs (0 inlinks found)"),
+        ("indexability_conflicts", "Indexability conflicts (`noindex`/canonical/redirect in sitemap)"),
         ("deep_pages_over_3_clicks", "Pages `>3` clicks from home"),
         ("invalid_json_ld_pages", "Invalid JSON-LD blocks"),
         ("staging_schema_pages", "Staging domain in JSON-LD"),

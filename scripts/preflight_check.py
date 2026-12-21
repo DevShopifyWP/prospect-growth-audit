@@ -584,20 +584,70 @@ def inspect_sitemaps(initial_url: str, max_children: int = 10) -> dict:
     return result
 
 
+def _load_challenge_fingerprints() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    fp_path = Path(__file__).resolve().parent.parent / "references" / "challenge-fingerprints.json"
+    if fp_path.is_file():
+        try:
+            data = json.loads(fp_path.read_text(encoding="utf-8"))
+            hdrs = tuple(str(h).lower() for h in (data.get("challenge_headers") or ()))
+            markers = tuple(str(m).lower() for m in (data.get("body_markers") or ()))
+            return hdrs, markers
+        except Exception:
+            pass
+    return ("cf-mitigated",), ("just a moment...", "verify you are human")
+
+
+def _extract_quick_title(html: str) -> str | None:
+    m = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.IGNORECASE | re.DOTALL)
+    return " ".join(m.group(1).split()) if m else None
+
+
 def probe_ai_bot_access(url: str) -> dict:
-    """Opt-in live check comparing HTTP status across live-search AI crawler User-Agents (detects CDN/WAF blocks)."""
-    baseline = safe_open(url, max_bytes=4096, timeout=10, user_agent=DEFAULT_USER_AGENT)
+    """Challenge-aware live UA probe (reads up to 64 KB, 1 req/UA). Cannot prove real IP-verified crawler access."""
+    challenge_headers, body_markers = _load_challenge_fingerprints()
+    max_probe_bytes = 65_536
+
+    def _inspect(resp: dict) -> dict:
+        body = resp.get("body") or ""
+        hdrs_low = {k.lower(): str(v).lower() for k, v in (resp.get("headers") or {}).items()}
+        matched_hdr = [h for h in challenge_headers if h in hdrs_low]
+        body_low = body.lower()
+        matched_marker = [mk for mk in body_markers if mk in body_low]
+        return {
+            "status": resp.get("status"),
+            "error": resp.get("error"),
+            "title": _extract_quick_title(body),
+            "bytes": len(body.encode("utf-8", errors="replace")),
+            "body_sha256": hashlib.sha256(body.encode("utf-8", errors="replace")).hexdigest()[:16],
+            "challenge_signals": matched_hdr + matched_marker,
+        }
+
+    base_info = _inspect(safe_open(url, max_bytes=max_probe_bytes, timeout=10, user_agent=DEFAULT_USER_AGENT))
     results: dict[str, dict] = {
-        BOT_PRODUCT_TOKEN: {"status": baseline["status"], "error": baseline["error"]},
+        BOT_PRODUCT_TOKEN: {**base_info, "classification": "challenge_suspected" if base_info["challenge_signals"] else "ok"},
     }
     for bot_name, ua in LIVE_SEARCH_PROBE_UAS.items():
-        r = safe_open(url, max_bytes=4096, timeout=10, user_agent=ua)
+        info = _inspect(safe_open(url, max_bytes=max_probe_bytes, timeout=10, user_agent=ua))
+        if info["challenge_signals"]:
+            cls = "challenge_suspected"
+        elif info["status"] != base_info["status"]:
+            cls = "status_differs"
+        elif info["body_sha256"] != base_info["body_sha256"]:
+            cls = "content_differs"
+        else:
+            cls = "ok"
         results[bot_name] = {
-            "status": r["status"],
-            "error": r["error"],
-            "differs_from_baseline": r["status"] != baseline["status"],
+            **info,
+            "classification": cls,
+            "differs_from_baseline": cls != "ok",
         }
-    return results
+    return {
+        "results": results,
+        "limitation_note": (
+            "User-Agent probe from the audit IP only. WAFs often verify real crawlers by IP/reverse-DNS, "
+            "so a spoofed UA can be blocked while the real bot is allowed (or vice versa). Cannot prove real-bot access."
+        ),
+    }
 
 
 def parse_schema_types(chunks: list[str], own_hosts: set[str] | None = None) -> tuple[list[str], list[str]]:
@@ -698,8 +748,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-schannel", action="store_true", help="Skip Windows SChannel TLS chain probe")
     ap.add_argument("--skip-variants", action="store_true", help="Only check input URL and HTTP twin")
     ap.add_argument("--browser-ua", action="store_true", help="Use browser UA for explicit rendering-parity checks")
-    ap.add_argument("--test-ai-bots", action="store_true", help="Opt-in live HTTP status check with AI search-bot UAs")
+    ap.add_argument("--test-ai-bots", action="store_true", help="Opt-in live HTTP probe with AI search-bot UAs (requires --authorized)")
+    ap.add_argument("--authorized", action="store_true", help="Acknowledge authorization to send spoofed crawler User-Agent probe requests")
     args = ap.parse_args(argv)
+    if args.test_ai_bots and not args.authorized:
+        print(json.dumps({"error": "--test-ai-bots requires explicit --authorized acknowledgment."}), file=sys.stderr)
+        return 2
 
     ua = BROWSER_PARITY_USER_AGENT if args.browser_ua else DEFAULT_USER_AGENT
     target = normalize_url(args.url)

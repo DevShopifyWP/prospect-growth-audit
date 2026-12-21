@@ -23,7 +23,13 @@ SECURITY_HEADERS = [
 ]
 AI_SEARCH_BOTS = ["Bingbot", "Applebot", "OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "PerplexityBot"]
 HIGH_SIGNAL_SCHEMA = {"Product", "Offer", "Organization", "LocalBusiness", "MerchantReturnPolicy", "ShippingService"}
-TRACKED_CRAWL_CRITICAL = ("broken_internal_links", "error_pages_4xx_5xx", "invalid_json_ld_pages", "staging_schema_pages")
+TRACKED_CRAWL_CRITICAL = (
+    "broken_internal_links",
+    "error_pages_4xx_5xx",
+    "invalid_json_ld_pages",
+    "staging_schema_pages",
+    "indexability_conflicts",
+)
 TRACKED_CRAWL_WARNING = ("duplicate_titles", "missing_meta_descriptions", "thin_pages_under_200_words", "robots_blocked_sitemap_urls")
 
 

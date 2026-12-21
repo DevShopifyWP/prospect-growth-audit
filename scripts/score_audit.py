@@ -68,6 +68,7 @@ CHECK_SPECS: tuple[CheckSpec, ...] = (
     CheckSpec("crawl_meta_dupes", "onpage_content", "Unique titles, meta descriptions & H1s across crawl", 2.0, "crawl"),
     CheckSpec("crawl_short_pages_review", "onpage_content", "Short pages flagged for manual review (unscored)", 0.0, "crawl"),
     CheckSpec("crawl_jsonld_errors", "structured_data", "Crawl free of invalid/staging JSON-LD blocks", 1.5, "crawl"),
+    CheckSpec("crawl_indexability_conflicts", "technical_crawl", "No indexability conflicts in sitemap/robots", 1.5, "crawl"),
 )
 
 CHECK_REGISTRY: dict[str, CheckSpec] = {spec.id: spec for spec in CHECK_SPECS}
@@ -388,6 +389,12 @@ def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
 
     inv_ld = int(ic.get("invalid_json_ld_pages") or 0) + int(ic.get("staging_schema_pages") or 0)
     checks.append(make_check("crawl_jsonld_errors", "pass" if inv_ld == 0 else "fail", f"{inv_ld} page(s) with invalid or staging JSON-LD"))
+
+    idx_conf = int(ic.get("indexability_conflicts") or 0)
+    if orphan_eval is False:
+        checks.append(make_check("crawl_indexability_conflicts", "not_applicable", f"{idx_conf} conflict(s) observed (not scored on capped/truncated crawl)"))
+    else:
+        checks.append(make_check("crawl_indexability_conflicts", "pass" if idx_conf == 0 else "fail", f"{idx_conf} indexability conflict(s)"))
     return checks
 
 
