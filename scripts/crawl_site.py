@@ -19,6 +19,7 @@ from pathlib import Path
 
 # Reuse SSRF-safe safe_open & RFC 9309 robots helpers from sibling preflight_check.py
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _contracts  # noqa: E402
 import _rules  # noqa: E402
 import preflight_check as pc  # noqa: E402
 
@@ -605,7 +606,7 @@ def build_site_report(
         "orphan_check_evaluated": orphan_check_evaluated,
         "issue_counts": issue_counts,
     }
-    return {"summary": summary, "issues": issues, "pages": pages}
+    return _contracts.wrap_artifact("site_crawl", {"summary": summary, "issues": issues, "pages": pages})
 
 
 def render_markdown(report: dict) -> str:
@@ -865,7 +866,7 @@ def crawl_site(
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Bounded, polite, SSRF-safe full-site SEO crawler.")
     ap.add_argument("url", help="Start URL (homepage)")
     ap.add_argument("--max-pages", type=int, default=150, help="Maximum pages to crawl (default: 150)")
@@ -878,7 +879,7 @@ def main() -> int:
     ua_group.add_argument("--browser-ua", action="store_true", help="Use browser UA for explicit rendering-parity checks")
     ap.add_argument("--out", help="Write JSON report to path instead of stdout")
     ap.add_argument("--markdown", help="Optional path to write Markdown crawl summary")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     ua = pc.BROWSER_PARITY_USER_AGENT if args.browser_ua else (args.user_agent or None)
     report = crawl_site(

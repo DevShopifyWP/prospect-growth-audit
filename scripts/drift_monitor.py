@@ -10,6 +10,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _contracts  # noqa: E402
 import _rules  # noqa: E402
 import score_audit as _sa  # noqa: E402
 
@@ -178,7 +179,7 @@ def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict
         ),
     }
     snap["degraded"] = is_degraded_snapshot(snap)
-    return snap
+    return _contracts.wrap_artifact("drift_snapshot", snap)
 
 
 def add_event(events: list[dict], severity: str, rule: str, previous: object, current: object, action: str) -> None:
@@ -194,7 +195,21 @@ def add_event(events: list[dict], severity: str, rule: str, previous: object, cu
 def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
     events: list[dict] = []
 
-    # 0. Degraded run guard: avoid cascading spurious CRITICALs from a failed fetch
+    # 0a. Snapshot schema compatibility check: never diff incompatible envelope versions
+    p_sv = prev.get("schema_version")
+    c_sv = curr.get("schema_version")
+    if p_sv is not None and c_sv is not None and p_sv != c_sv:
+        add_event(
+            events,
+            "WARNING",
+            "snapshot_schema_mismatch",
+            p_sv,
+            c_sv,
+            "Snapshot schema versions differ; diff skipped to avoid false regressions. Create a fresh baseline.",
+        )
+        return events
+
+    # 0b. Degraded run guard: avoid cascading spurious CRITICALs from a failed fetch
     if curr.get("degraded") or (
         curr.get("html_scan_present") is False
         or (isinstance(curr.get("final_status"), int) and curr["final_status"] >= 500)
@@ -408,7 +423,7 @@ def _load_baseline_snapshot(store_dir: Path, explicit_prev: str | None) -> dict 
     return None
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Save snapshots and detect SEO/technical drift between audits.")
     ap.add_argument("preflight_json", help="Path to current preflight.json")
     ap.add_argument("--store-dir", help="Snapshot directory (default: audits/<domain>/snapshots)")
@@ -419,7 +434,7 @@ def main() -> int:
     ap.add_argument("--date", help="Override snapshot date YYYY-MM-DD (default: UTC today)")
     ap.add_argument("--markdown", help="Optional path to write drift-report.md")
     ap.add_argument("--out", help="Optional path to write JSON report instead of stdout")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     pf_path = Path(args.preflight_json)
     preflight = json.loads(pf_path.read_text(encoding="utf-8"))

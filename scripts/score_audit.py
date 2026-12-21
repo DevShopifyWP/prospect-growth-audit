@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _contracts  # noqa: E402
 import _rules  # noqa: E402
 
 VALID_STATUSES = frozenset({"pass", "warn", "fail", "unverified", "not_applicable"})
@@ -551,7 +552,7 @@ def compute_scorecard(
             })
     top_fixes.sort(key=lambda x: (-x["impact_points_est"], x["status"] != "fail"))
 
-    return {
+    return _contracts.wrap_artifact("scorecard", {
         "domain": domain,
         "rubric_version": RUBRIC_VERSION,
         "min_pillar_evidence_share": MIN_PILLAR_EVIDENCE_SHARE,
@@ -570,7 +571,7 @@ def compute_scorecard(
         "pillars": pillars,
         "top_fixes": top_fixes[:8],
         "checks": checks,
-    }
+    })
 
 
 def render_markdown(sc: dict) -> str:
@@ -648,7 +649,7 @@ def list_known_checks() -> list[dict]:
     ]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Compute deterministic Audit Health Scorecard.")
     ap.add_argument("preflight_json", nargs="?", help="Path to preflight.json")
     ap.add_argument("--list-checks", action="store_true", help="Print all known check IDs, pillars, and default weights as JSON")
@@ -659,7 +660,7 @@ def main() -> int:
     ap.add_argument("--previous", help="Optional prior scorecard.json for delta calculation")
     ap.add_argument("--out", help="Optional path to write scorecard.json instead of stdout")
     ap.add_argument("--markdown", help="Optional path to write Markdown scorecard summary")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.list_checks:
         print(json.dumps({"rubric_version": RUBRIC_VERSION, "allowed_statuses": sorted(VALID_STATUSES), "checks": list_known_checks()}, indent=2))
