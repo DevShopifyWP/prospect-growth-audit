@@ -204,7 +204,8 @@ def audit_jsonld_blocks(
             if isinstance(top, dict) and "schema.org" not in str(top.get("@context", "")).lower():
                 findings.append({"severity": "ERROR", "type": "Context", "block": idx, "message": "Missing `@context` referencing https://schema.org."})
             if isinstance(top, dict):
-                graph_nodes = top.get("@graph") if isinstance(top.get("@graph"), list) else [top]
+                raw_graph = top.get("@graph")
+                graph_nodes = raw_graph if isinstance(raw_graph, list) else [top]
                 for gn in graph_nodes:
                     if isinstance(gn, dict):
                         gt = gn.get("@type")

@@ -90,7 +90,7 @@ def _make_pinned_http_connection(pinned_ips: str | list[str] | tuple[str, ...] |
 
     class _PinnedHTTPConnection(http.client.HTTPConnection):
         def connect(self) -> None:
-            self.sock = _connect_pinned(ips, self.host, self.port, self.timeout, self.source_address)
+            self.sock = _connect_pinned(ips, self.host, self.port, self.timeout, self.source_address)  # type: ignore[attr-defined]
             if self._tunnel_host:  # type: ignore[attr-defined]
                 self._tunnel()  # type: ignore[attr-defined]
 
@@ -102,7 +102,7 @@ def _make_pinned_https_connection(pinned_ips: str | list[str] | tuple[str, ...] 
 
     class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self) -> None:
-            sock = _connect_pinned(ips, self.host, self.port, self.timeout, self.source_address)
+            sock = _connect_pinned(ips, self.host, self.port, self.timeout, self.source_address)  # type: ignore[attr-defined]
             if self._tunnel_host:  # type: ignore[attr-defined]
                 self.sock = sock
                 self._tunnel()  # type: ignore[attr-defined]
@@ -127,7 +127,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         self._conn_cls = _make_pinned_https_connection(pinned_ips)
 
     def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(self._conn_cls, req, context=self._context)
+        return self.do_open(self._conn_cls, req, context=self._context)  # type: ignore[attr-defined]
 
 
 def resolve_and_validate_host(url: str) -> tuple[bool, list[str] | None, str | None, int | None]:
