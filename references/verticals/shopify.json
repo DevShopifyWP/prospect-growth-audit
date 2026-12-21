@@ -1,0 +1,15 @@
+{
+  "vertical": "shopify",
+  "description": "Shopify storefront profile with product canonical, parameter, duplicate Product schema, and third-party script checks.",
+  "weight_overrides": {
+    "rendered_schema": 3.0,
+    "conversion_flow": 2.5
+  },
+  "not_applicable": [],
+  "extra_checks": [
+    "shopify_collection_product_canonicals",
+    "shopify_indexable_params",
+    "shopify_duplicate_product_schema",
+    "shopify_third_party_scripts"
+  ]
+}

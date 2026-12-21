@@ -1,0 +1,20 @@
+{"prompt": "Use prospect-growth-audit in full mode on https://example.com", "expected": "full"}
+{"prompt": "Run a complete site-wide SEO crawl and prioritized P0-P3 plan on https://example.com", "expected": "full"}
+{"prompt": "Audit https://example.com/pricing in depth with verified JSON-LD", "expected": "page"}
+{"prompt": "Use prospect-growth-audit in page mode on https://store.com/products/widget", "expected": "page"}
+{"prompt": "I am about to jump on a discovery call with example.com, give me a live score", "expected": "call"}
+{"prompt": "Run a first-call summary for https://acme.test", "expected": "call"}
+{"prompt": "Check weekly SEO drift for https://example.com vs last week", "expected": "weekly"}
+{"prompt": "Monitor regressions for our agency client example.com every week", "expected": "weekly"}
+{"prompt": "Audit my SaaS website before our Q2 launch", "expected": "review"}
+{"prompt": "Review our Shopify store https://mystore.com internally, skip cold outreach", "expected": "review"}
+{"prompt": "Do a pre-review of https://blog.example.com (vertical: publishing)", "expected": "review"}
+{"prompt": "Audit https://localbiz.com and write a cold email to Sarah", "expected": "prospect"}
+{"prompt": "Use prospect-growth-audit on https://example.com targeting Denver, CO. Contact is Jordan.", "expected": "prospect"}
+{"prompt": "Build a lead brief and first-touch outreach email for acme.com", "expected": "prospect"}
+{"prompt": "Audit my website https://mysite.com", "expected": "review"}
+{"prompt": "Check https://example.com", "expected": "clarify"}
+{"prompt": "Help me do keyword research for coffee beans", "expected": "out_of_scope"}
+{"prompt": "Write a 2000-word blog post about ergonomic chairs", "expected": "out_of_scope"}
+{"prompt": "Pull backlink toxicity data from Ahrefs for example.com", "expected": "out_of_scope"}
+{"prompt": "Check this site and tell me what's broken", "expected": "review"}

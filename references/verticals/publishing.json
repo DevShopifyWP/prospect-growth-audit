@@ -1,0 +1,10 @@
+{
+  "vertical": "publishing",
+  "description": "Publishing/media profile prioritizing crawl health, E-E-A-T, and CWV.",
+  "weight_overrides": {
+    "eeat_and_depth": 3.0,
+    "crawl_meta_dupes": 2.5
+  },
+  "not_applicable": [],
+  "extra_checks": []
+}

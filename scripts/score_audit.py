@@ -69,6 +69,11 @@ CHECK_SPECS: tuple[CheckSpec, ...] = (
     CheckSpec("crawl_short_pages_review", "onpage_content", "Short pages flagged for manual review (unscored)", 0.0, "crawl"),
     CheckSpec("crawl_jsonld_errors", "structured_data", "Crawl free of invalid/staging JSON-LD blocks", 1.5, "crawl"),
     CheckSpec("crawl_indexability_conflicts", "technical_crawl", "No indexability conflicts in sitemap/robots", 1.5, "crawl"),
+    # Optional vertical-specific checks (Shopify)
+    CheckSpec("shopify_collection_product_canonicals", "technical_crawl", "Collection-nested product URLs canonical cleanly", 1.0, "crawl", ("shopify",)),
+    CheckSpec("shopify_indexable_params", "technical_crawl", "No indexable ?variant= or ?sort_by= crawl bloat", 1.0, "crawl", ("shopify",)),
+    CheckSpec("shopify_duplicate_product_schema", "structured_data", "No duplicate Product JSON-LD blocks per page", 1.5, "crawl", ("shopify",)),
+    CheckSpec("shopify_third_party_scripts", "performance_cwv", "Third-party script host count reasonable (<=15)", 1.0, "crawl", ("shopify",)),
 )
 
 CHECK_REGISTRY: dict[str, CheckSpec] = {spec.id: spec for spec in CHECK_SPECS}
@@ -706,10 +711,43 @@ def list_known_checks() -> list[dict]:
     ]
 
 
+def apply_vertical_profile(checks: list[dict], vertical: str | None, crawl: dict | None = None) -> list[dict]:
+    """Load references/verticals/<vertical>.json and apply weight overrides, not_applicable, and Shopify checks."""
+    if not vertical:
+        return checks
+    vp = Path(__file__).resolve().parent.parent / "references" / "verticals" / f"{vertical.lower()}.json"
+    if not vp.is_file():
+        return checks
+    profile = json.loads(vp.read_text(encoding="utf-8"))
+    by_id = {c["id"]: c for c in checks}
+    for cid, new_w in (profile.get("weight_overrides") or {}).items():
+        if cid in by_id:
+            try:
+                by_id[cid]["weight"] = float(new_w)
+            except (TypeError, ValueError):
+                pass
+    for cid in profile.get("not_applicable") or ():
+        if cid in by_id:
+            by_id[cid]["status"] = "not_applicable"
+    if vertical.lower() == "shopify" and isinstance(crawl, dict):
+        sh = (crawl.get("summary") or {}).get("shopify_signals") or {}
+        if sh:
+            col_n = int(sh.get("collection_product_non_self_canonicals") or 0)
+            par_n = int(sh.get("indexable_variant_or_sort_urls") or 0)
+            dup_n = int(sh.get("duplicate_product_jsonld_pages") or 0)
+            scr_n = int(sh.get("max_third_party_script_hosts") or 0)
+            checks.append(make_check("shopify_collection_product_canonicals", "pass" if col_n == 0 else "warn", f"{col_n} collection-nested URL(s) with non-self canonical"))
+            checks.append(make_check("shopify_indexable_params", "pass" if par_n == 0 else "warn", f"{par_n} indexable variant/sort URL(s)"))
+            checks.append(make_check("shopify_duplicate_product_schema", "pass" if dup_n == 0 else "warn", f"{dup_n} page(s) with duplicate Product JSON-LD"))
+            checks.append(make_check("shopify_third_party_scripts", "pass" if scr_n <= 15 else "warn", f"max {scr_n} third-party script host(s) on a page"))
+    return checks
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Compute deterministic Audit Health Scorecard.")
     ap.add_argument("preflight_json", nargs="?", help="Path to preflight.json")
     ap.add_argument("--list-checks", action="store_true", help="Print all known check IDs, pillars, and default weights as JSON")
+    ap.add_argument("--vertical", help="Optional vertical profile name (shopify, ecommerce, saas, publishing, local)")
     ap.add_argument("--crawl", help="Optional site-crawl.json to score full-site findings automatically")
     ap.add_argument("--schema-report", help="Optional schema-report.json from schema_audit.py")
     ap.add_argument("--psi", help="Optional psi.json from psi_check.py (adds CrUX field CWV checks)")
@@ -751,6 +789,11 @@ def main(argv: list[str] | None = None) -> int:
         overrides = json.loads(Path(args.checks).read_text(encoding="utf-8"))
         checks = merge_overrides(checks, overrides, warnings=override_warnings)
         inputs_used.append("browser_overrides")
+
+    crawl_obj = json.loads(Path(args.crawl).read_text(encoding="utf-8")) if args.crawl else None
+    if args.vertical:
+        checks = apply_vertical_profile(checks, args.vertical, crawl=crawl_obj)
+        inputs_used.append(f"vertical:{args.vertical.lower()}")
 
     prev = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else None
     sc = compute_scorecard(checks, domain=domain, previous=prev, inputs_used=inputs_used, override_warnings=override_warnings)

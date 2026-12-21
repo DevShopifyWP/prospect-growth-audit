@@ -86,6 +86,7 @@ class _PageParser(HTMLParser):
         self.boilerplate_depth = 0
         self.ld_json_chunks: list[str] = []
         self._ld_buf: list[str] = []
+        self.script_srcs: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k.lower(): (v if v is not None else "") for k, v in attrs}
@@ -103,6 +104,9 @@ class _PageParser(HTMLParser):
             self.in_style = True
         elif t == "script":
             self.in_script = True
+            src = a.get("src", "").strip()
+            if src:
+                self.script_srcs.append(src)
             if "ld+json" in a.get("type", "").lower():
                 self.in_ld_json = True
                 self._ld_buf = []
@@ -376,6 +380,16 @@ def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
         if href
     ]
 
+    third_party_hosts: set[str] = set()
+    for s_src in p.script_srcs:
+        sh = (urllib.parse.urlparse(urllib.parse.urljoin(final_u, s_src)).hostname or "").lower().removeprefix("www.")
+        if sh and sh != base_host:
+            third_party_hosts.add(sh)
+    product_ld_count = sum(
+        1
+        for chunk in p.ld_json_chunks
+        if '"Product"' in chunk or "'Product'" in chunk
+    )
     record.update({
         "title": title,
         "title_length": len(title) if title else 0,
@@ -396,6 +410,8 @@ def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
         "schema_types": schema_types,
         "schema_invalid_blocks": invalid_blocks,
         "schema_staging_hints": staging_hits,
+        "product_jsonld_count": product_ld_count,
+        "third_party_script_count": len(third_party_hosts),
         "outlinks": outlinks,
     })
     return record
@@ -595,6 +611,22 @@ def build_site_report(
     if sitemap_child_sitemaps_declared > sitemap_child_sitemaps_read:
         coverage_disclosure = f"{coverage_disclosure.rstrip('.')} ({sitemap_child_sitemaps_read} of {sitemap_child_sitemaps_declared} child sitemaps read)."
 
+    shopify_col_prod_non_self = sum(
+        1
+        for pg in pages
+        if re.search(r"/collections/[^/]+/products/", urllib.parse.urlparse(pg["url"]).path, re.I)
+        and pg.get("canonical_resolved")
+        and pg["canonical_resolved"].rstrip("/") != canonicalize_crawl_url(pg.get("final_url", pg["url"])).rstrip("/")
+    )
+    shopify_param_urls = sum(
+        1
+        for pg in pages
+        if any(tok in urllib.parse.urlparse(pg["url"]).query.lower() for tok in ("variant=", "sort_by="))
+        and "noindex" not in str(pg.get("meta_robots") or "").lower()
+    )
+    shopify_dup_product_pages = sum(1 for pg in pages if int(pg.get("product_jsonld_count") or 0) > 1)
+    max_third_party_scripts = max((int(pg.get("third_party_script_count") or 0) for pg in pages), default=0)
+
     summary = {
         "start_url": start_url,
         "pages_crawled": len(pages),
@@ -615,6 +647,12 @@ def build_site_report(
         "effective_delay_sec": effective_delay,
         "user_agent_used": user_agent_used or pc.DEFAULT_USER_AGENT,
         "orphan_check_evaluated": orphan_check_evaluated,
+        "shopify_signals": {
+            "collection_product_non_self_canonicals": shopify_col_prod_non_self,
+            "indexable_variant_or_sort_urls": shopify_param_urls,
+            "duplicate_product_jsonld_pages": shopify_dup_product_pages,
+            "max_third_party_script_hosts": max_third_party_scripts,
+        },
         "issue_counts": issue_counts,
     }
     return _contracts.wrap_artifact("site_crawl", {"summary": summary, "issues": issues, "pages": pages})

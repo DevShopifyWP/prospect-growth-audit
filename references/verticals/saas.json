@@ -1,0 +1,11 @@
+{
+  "vertical": "saas",
+  "description": "SaaS marketing site profile prioritizing positioning, demo/signup flow, and entity clarity.",
+  "weight_overrides": {
+    "three_answers_cta": 2.5,
+    "conversion_flow": 2.5,
+    "entity_and_fanout": 2.5
+  },
+  "not_applicable": [],
+  "extra_checks": []
+}

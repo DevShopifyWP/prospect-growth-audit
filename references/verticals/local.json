@@ -1,0 +1,11 @@
+{
+  "vertical": "local",
+  "description": "Local service/multi-location business profile prioritizing mobile UX, click-to-call, and LocalBusiness schema.",
+  "weight_overrides": {
+    "mobile_overflow_tap": 2.5,
+    "three_answers_cta": 2.5,
+    "rendered_schema": 2.5
+  },
+  "not_applicable": [],
+  "extra_checks": []
+}

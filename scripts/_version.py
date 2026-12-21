@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-FALLBACK_VERSION = "4.3.0"
+FALLBACK_VERSION = "5.0.0"
 
 
 def get_version() -> str:

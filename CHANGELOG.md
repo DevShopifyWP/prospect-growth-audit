@@ -1,5 +1,23 @@
 # Changelog
 
+## v5.0.0 (2026-12-21)
+- **Foundations & Security (P2, P1):**
+  - Extracted the SSRF-hardened network core into `scripts/_net.py` (strict `mypy` override in `pyproject.toml`) with full re-exports and mock hook preservation in `preflight_check.py`.
+  - Added `scripts/_contracts.py` (`schema_version: 2` envelopes + `TypedDict` contracts; legacy unversioned artifacts warn, `drift_monitor.py` skips diffs on `snapshot_schema_mismatch`) and `scripts/_audit_io.py` (named to avoid shadowing CPython's built-in `_io`; standardized exit codes `0`/`1`/`2`/`3` and `write_confined()`).
+  - Centralized all check definitions into the frozen `CheckSpec` dataclass and `CHECK_REGISTRY` in `scripts/score_audit.py` (byte-identical golden scorecard).
+  - Added a concise Threat Model section to `SECURITY.md`.
+- **Workflow & Evidence (P3, P4):**
+  - Added `scripts/audit.py` (`init`, `next`, `status`, `finalize`) creating `audit-manifest.json` with SHA-256 artifact hashes (argv-only, never `shell=True`); `validate_deliverables.py` now reads expected deliverables from the manifest when present.
+  - Added `scripts/evidence.py` (`add`, `validate`) enforcing grounded `VERIFIED` pointers in `evidence.jsonl` with control-char stripping, excerpt length caps, and `--no-excerpts`.
+- **Technical Depth (P5, P6, P7):**
+  - Added `issues.indexability_conflicts` (`noindex_in_sitemap`, `non_self_canonical_in_sitemap`, `robots_blocked_with_noindex`, `redirecting_sitemap_url`) in `crawl_site.py`, gated on uncapped/non-truncated crawls and tracked as `CRITICAL` in `drift_monitor.py` (P6).
+  - Added `scripts/parity_check.py` (deterministic raw-HTML vs. rendered-DOM diff reporting consumer-specific `INFO`/`WARN` severity and emitting rendered JSON-LD blocks for `schema_audit.py`) (P5).
+  - Upgraded `probe_ai_bot_access()` to Bot Probe v2: reads up to 64 KB per UA, detects challenge pages via `references/challenge-fingerprints.json`, classifies `ok`/`status_differs`/`content_differs`/`challenge_suspected`, requires explicit `--authorized`, and documents IP-verification limits (P7).
+- **Schema, Verticals & Routing Evals (P8, P9, P10):**
+  - Added duplicate top-level `Product` entity checks, dangling `@id` reference detection, and `--page-text` visible-content parity checks (`Offer.price`, `availability`, `ratingCount`/`reviewCount`) in `schema_audit.py` (P8).
+  - Added data-driven vertical profiles (`references/verticals/*.json`), deterministic `platform_detected` in `preflight_check.py`, `--vertical` support in `score_audit.py`, and 4 crawl-derived Shopify checks (P9).
+  - Tightened `SKILL.md` (<40 lines) with a top decision card and negative description triggers, and added `evals/routing.jsonl` (20 prompts) (P10).
+
 ## v4.3.0 (2026-12-21)
 - **Scoring (`rubric_version` `1.2.0`):**
   - Added shared `scripts/_rules.py` with RFC 9111 `classify_cache_control()` (`no-store` → `fail`, `no-cache` → `warn` at lower weight `1.0`) and URL-host-only `find_staging_urls()` / `check_staging_url()` ignoring the audited site's own host (#1, #4).

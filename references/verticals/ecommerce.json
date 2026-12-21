@@ -1,0 +1,10 @@
+{
+  "vertical": "ecommerce",
+  "description": "General e-commerce storefront profile prioritizing schema, CWV, and checkout flow.",
+  "weight_overrides": {
+    "rendered_schema": 3.0,
+    "conversion_flow": 2.5
+  },
+  "not_applicable": [],
+  "extra_checks": []
+}

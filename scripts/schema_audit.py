@@ -123,10 +123,69 @@ def flatten_nodes(obj: object) -> list[dict]:
     return out
 
 
-def audit_jsonld_blocks(blocks: list[str], own_hosts: set[str] | None = None) -> dict:
+def _normalize_numeric_tokens(text: str) -> set[str]:
+    """Extract normalized decimal representations from text (handles 1,299.00, 1.299,00, 1299)."""
+    tokens: set[str] = set()
+    for raw in re.findall(r"\d+(?:[.,\s]\d{3})*(?:[.,]\d{1,2})?|\d+", text):
+        cleaned = raw.replace(" ", "").replace("\u00a0", "")
+        if "," in cleaned and "." in cleaned:
+            if cleaned.rfind(",") > cleaned.rfind("."):
+                norm = cleaned.replace(".", "").replace(",", ".")
+            else:
+                norm = cleaned.replace(",", "")
+        elif "," in cleaned:
+            parts = cleaned.split(",")
+            norm = cleaned.replace(",", ".") if len(parts[-1]) in (1, 2) else cleaned.replace(",", "")
+        else:
+            norm = cleaned
+        try:
+            val = float(norm)
+            tokens.add(f"{val:.2f}")
+            if val.is_integer():
+                tokens.add(str(int(val)))
+        except ValueError:
+            continue
+    return tokens
+
+
+def _extract_graph_ids(obj: object) -> tuple[set[str], set[str]]:
+    """Return (defined_node_ids, referenced_ids) across parsed JSON-LD object."""
+    defined: set[str] = set()
+    referenced: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            node_id = node.get("@id")
+            if isinstance(node_id, str) and node_id.strip():
+                keys = set(node.keys())
+                if keys <= {"@id"}:
+                    referenced.add(node_id.strip())
+                else:
+                    defined.add(node_id.strip())
+            for k, v in node.items():
+                if k != "@id":
+                    walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(obj)
+    return defined, referenced
+
+
+def audit_jsonld_blocks(
+    blocks: list[str],
+    own_hosts: set[str] | None = None,
+    page_text: str | None = None,
+) -> dict:
     findings: list[dict] = []
     types_seen: list[str] = []
     invalid_syntax = 0
+    all_defined_ids: set[str] = set()
+    all_referenced_ids: set[str] = set()
+    top_level_product_count = 0
+    vis_nums = _normalize_numeric_tokens(page_text) if page_text is not None else set()
+    vis_low = page_text.lower() if page_text is not None else ""
 
     for idx, raw in enumerate(blocks):
         cleaned = re.sub(r"^\s*<script[^>]*>|</script>\s*$", "", raw.strip(), flags=re.IGNORECASE)
@@ -138,9 +197,20 @@ def audit_jsonld_blocks(blocks: list[str], own_hosts: set[str] | None = None) ->
             continue
 
         top_items = data if isinstance(data, list) else [data]
+        def_ids, ref_ids = _extract_graph_ids(data)
+        all_defined_ids.update(def_ids)
+        all_referenced_ids.update(ref_ids)
         for top in top_items:
             if isinstance(top, dict) and "schema.org" not in str(top.get("@context", "")).lower():
                 findings.append({"severity": "ERROR", "type": "Context", "block": idx, "message": "Missing `@context` referencing https://schema.org."})
+            if isinstance(top, dict):
+                graph_nodes = top.get("@graph") if isinstance(top.get("@graph"), list) else [top]
+                for gn in graph_nodes:
+                    if isinstance(gn, dict):
+                        gt = gn.get("@type")
+                        gt_list = [gt] if isinstance(gt, str) else ([str(x) for x in gt] if isinstance(gt, list) else [])
+                        if "Product" in gt_list:
+                            top_level_product_count += 1
 
         low = cleaned.lower()
         for hint in _rules.find_staging_urls(data, own_hosts=own_hosts):
@@ -175,6 +245,13 @@ def audit_jsonld_blocks(blocks: list[str], own_hosts: set[str] | None = None) ->
                         findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Missing recommended field `{rec}` on `{t}`."})
                 if t == "Product" and node.get("aggregateRating"):
                     findings.append({"severity": "WARNING", "type": t, "block": idx, "message": "Verify `aggregateRating` strictly matches visible, verified reviews on the live page."})
+                    if page_text is not None and isinstance(node.get("aggregateRating"), dict):
+                        ar = node["aggregateRating"]
+                        for rf in ("ratingCount", "reviewCount"):
+                            if ar.get(rf) is not None:
+                                r_tokens = _normalize_numeric_tokens(str(ar.get(rf)))
+                                if r_tokens and not (r_tokens & vis_nums):
+                                    findings.append({"severity": "WARNING", "type": "Parity", "block": idx, "message": f"`{rf}` ({ar.get(rf)}) not found in visible page text."})
                 if t in ("Organization", "LocalBusiness"):
                     for u_field in ("url", "logo"):
                         u_val = node.get(u_field)
@@ -192,11 +269,42 @@ def audit_jsonld_blocks(blocks: list[str], own_hosts: set[str] | None = None) ->
                         if crumb.get("position") != exp_pos or not crumb.get("name"):
                             findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Breadcrumb item #{exp_pos} missing `name` or sequential `position` ({crumb.get('position')})."})
                             break
+                if page_text is not None:
+                    if t == "Offer" and node.get("price") is not None:
+                        p_tokens = _normalize_numeric_tokens(str(node.get("price")))
+                        if p_tokens and not (p_tokens & vis_nums):
+                            findings.append({"severity": "WARNING", "type": "Parity", "block": idx, "message": f"`Offer.price` ({node.get('price')}) not found in visible page text."})
+                        avail = str(node.get("availability") or "")
+                        if "OutOfStock" in avail and not any(tok in vis_low for tok in ("out of stock", "sold out", "unavailable")):
+                            findings.append({"severity": "WARNING", "type": "Parity", "block": idx, "message": "`Offer.availability` says OutOfStock but visible text lacks out-of-stock wording."})
+                    if t == "AggregateRating":
+                        for rf in ("ratingCount", "reviewCount"):
+                            if node.get(rf) is not None:
+                                r_tokens = _normalize_numeric_tokens(str(node.get(rf)))
+                                if r_tokens and not (r_tokens & vis_nums):
+                                    findings.append({"severity": "WARNING", "type": "Parity", "block": idx, "message": f"`{rf}` ({node.get(rf)}) not found in visible page text."})
+
+    if top_level_product_count > 1:
+        findings.append({
+            "severity": "WARNING",
+            "type": "Graph",
+            "block": None,
+            "message": f"Duplicate top-level `Product` entities detected ({top_level_product_count} nodes; check theme + review app overlap).",
+        })
+    for dangling in sorted(all_referenced_ids - all_defined_ids):
+        findings.append({
+            "severity": "WARNING",
+            "type": "Graph",
+            "block": None,
+            "message": f"Dangling `@id` reference `{dangling}` (never defined in parsed JSON-LD).",
+        })
 
     return {
         "blocks_analyzed": len(blocks),
         "invalid_syntax_blocks": invalid_syntax,
         "types_found": sorted(set(types_seen)),
+        "top_level_product_count": top_level_product_count,
+        "dangling_ids": sorted(all_referenced_ids - all_defined_ids),
         "counts": {
             "ERROR": sum(1 for f in findings if f["severity"] == "ERROR"),
             "WARNING": sum(1 for f in findings if f["severity"] == "WARNING"),
@@ -263,14 +371,15 @@ def generate_verified_starter(facts: dict) -> dict:
     return {"@context": "https://schema.org", "@graph": graph}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Validate JSON-LD blocks and optionally generate verified starter schema.")
     ap.add_argument("--input", help="JSON file containing a list of raw JSON-LD strings (or a single .jsonld file)")
     ap.add_argument("--generate-from", help="JSON file of verified visible page facts to generate schema-fixes.jsonld")
     ap.add_argument("--site-url", help="Audited site URL so its own hostname is ignored by staging checks")
+    ap.add_argument("--page-text", help="Optional visible page text file for price/availability/rating parity checks")
     ap.add_argument("--out-report", help="Optional path for schema-report.json")
     ap.add_argument("--out-jsonld", help="Optional path for generated schema-fixes.jsonld")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.generate_from:
         facts = json.loads(Path(args.generate_from).read_text(encoding="utf-8"))
@@ -297,7 +406,8 @@ def main() -> int:
         blocks = [raw]
 
     own_hosts = _rules.normalize_own_hosts([args.site_url]) if args.site_url else None
-    report = audit_jsonld_blocks(blocks, own_hosts=own_hosts)
+    page_text = Path(args.page_text).read_text(encoding="utf-8", errors="replace") if args.page_text else None
+    report = audit_jsonld_blocks(blocks, own_hosts=own_hosts, page_text=page_text)
     payload = json.dumps(report, indent=2)
     if args.out_report:
         Path(args.out_report).write_text(payload + "\n", encoding="utf-8")

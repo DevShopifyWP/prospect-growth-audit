@@ -677,6 +677,23 @@ def parse_schema_types(chunks: list[str], own_hosts: set[str] | None = None) -> 
     return sorted(types), sorted(staging_refs)
 
 
+def detect_platform(html: str, headers_lower: dict[str, str] | None = None) -> str | None:
+    """Deterministic platform hint from CDN hosts, theme markers, and response headers."""
+    hdrs = headers_lower or {}
+    low = (html or "").lower()
+    if "x-shopid" in hdrs or "cdn.shopify.com" in low or "shopify.theme" in low:
+        return "shopify"
+    if "wp-content/" in low or "wp-includes/" in low:
+        return "wordpress"
+    if "static.wixstatic.com" in low or "x-wix-request-id" in hdrs:
+        return "wix"
+    if "assets.squarespace.com" in low or "squarespace-cdn.com" in low:
+        return "squarespace"
+    if "cdn.prod.website-files.com" in low or "webflow" in low and "data-wf-site" in low:
+        return "webflow"
+    return None
+
+
 def inspect_homepage_html(html: str, own_hosts: set[str] | None = None) -> dict:
     parser = HeadQuickParser()
     try:
@@ -863,10 +880,12 @@ def main(argv: list[str] | None = None) -> int:
     homepage_quick = inspect_homepage_html(home_trace.get("body", ""), own_hosts=own_hosts) if home_trace.get("body") else {}
     final_host = (final_parsed.hostname or parsed.hostname or "").lower().removeprefix("www.")
 
+    platform = detect_platform(home_trace.get("body", ""), headers_lower)
     result = _contracts.wrap_artifact("preflight", {
         "version": VERSION,
         "input_url": target,
         "canonical_domain_key": final_host,
+        "platform_detected": platform,
         "user_agent_used": ua,
         "checked_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "http_status_summary": {
