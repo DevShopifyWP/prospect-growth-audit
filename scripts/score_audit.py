@@ -179,7 +179,7 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
 
     # --- Pillar 2: Performance & Core Web Vitals ---
     cc_raw = cache.get("cache-control")
-    cc_status, cc_reason = _rules.classify_cache_control(str(cc_raw) if cc_raw is not None else None)
+    cc_status, _ = _rules.classify_cache_control(str(cc_raw) if cc_raw is not None else None)
     if cc_status == "fail":
         cc_note = f"Cache-Control: {cc_raw} (no-store prevents caching)"
     elif cc_status == "warn":

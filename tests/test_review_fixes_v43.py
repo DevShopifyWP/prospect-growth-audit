@@ -16,7 +16,6 @@ import preflight_check as pc  # noqa: E402
 import render_html_report as rh  # noqa: E402
 import schema_audit as sa  # noqa: E402
 import score_audit as sc  # noqa: E402
-import validate_deliverables as vd  # noqa: E402
 
 
 class TestScorerCalibrationV43(unittest.TestCase):
