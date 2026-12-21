@@ -13,7 +13,7 @@ def _md_to_safe_html(md_text: str) -> str:
     """Minimal, XSS-safe Markdown subset converter (headings, tables, lists, code, bold, inline)."""
     lines = md_text.splitlines()
     out: list[str] = []
-    in_list = False
+    list_tag: str | None = None
     in_table = False
     in_code = False
 
@@ -41,10 +41,10 @@ def _md_to_safe_html(md_text: str) -> str:
         return s
 
     def close_blocks() -> None:
-        nonlocal in_list, in_table
-        if in_list:
-            out.append("</ul>")
-            in_list = False
+        nonlocal list_tag, in_table
+        if list_tag:
+            out.append(f"</{list_tag}>")
+            list_tag = None
         if in_table:
             out.append("</tbody></table></div>")
             in_table = False
@@ -80,20 +80,23 @@ def _md_to_safe_html(md_text: str) -> str:
             if all(re.match(r"^:?-{2,}:?$", c) for c in cells):
                 continue
             if not in_table:
-                if in_list:
-                    out.append("</ul>")
-                    in_list = False
+                if list_tag:
+                    out.append(f"</{list_tag}>")
+                    list_tag = None
                 out.append('<div class="table-wrap"><table><thead><tr>' + "".join(f"<th>{inline_fmt(c)}</th>" for c in cells) + "</tr></thead><tbody>")
                 in_table = True
             else:
                 out.append("<tr>" + "".join(f"<td>{inline_fmt(c)}</td>" for c in cells) + "</tr>")
         elif re.match(r"^\s*[-*]\s+", ln) or re.match(r"^\s*\d+\.\s+", ln):
+            desired = "ol" if re.match(r"^\s*\d+\.\s+", ln) else "ul"
             if in_table:
                 out.append("</tbody></table></div>")
                 in_table = False
-            if not in_list:
-                out.append("<ul>")
-                in_list = True
+            if list_tag != desired:
+                if list_tag:
+                    out.append(f"</{list_tag}>")
+                out.append(f"<{desired}>")
+                list_tag = desired
             item = re.sub(r"^\s*([-*]|\d+\.)\s+", "", ln)
             out.append(f"<li>{inline_fmt(item)}</li>")
         elif ln.strip() == "---":
@@ -151,7 +154,10 @@ def render_html_report(
         ic = s.get("issue_counts") or {}
         cov_note = html.escape(str(s.get("coverage_disclosure") or f"{int(s.get('pages_crawled',0))} pages crawled · {int(s.get('sitemap_urls_discovered',0))} sitemap URLs discovered"))
         trunc_badge = ' <span class="badge warn-badge">truncated</span>' if s.get("sitemap_truncated") else ""
-        rows = "".join(f"<tr><td>{html.escape(k.replace('_',' ').title())}</td><td><strong>{int(v)}</strong></td></tr>" for k, v in ic.items())
+        rows = "".join(
+            f"<tr><td>{html.escape(k.replace('_',' ').title())}</td><td><strong>{'not evaluated' if v is None else int(v)}</strong></td></tr>"
+            for k, v in ic.items()
+        )
         crawl_html = (
             f'<section class="card"><h2>Full-Site Crawl Snapshot</h2>'
             f'<p class="coverage-banner"><strong>Coverage:</strong> {cov_note}{trunc_badge}</p>'
@@ -163,7 +169,7 @@ def render_html_report(
         escaped_ld = html.escape(schema_jsonld.strip())
         schema_html = (
             '<section class="card"><div class="sec-tag">Verified Fix Kit</div>'
-            '<div class="kit-head"><h2>Schema.org JSON-LD (schema-fixes.jsonld)</h2>'
+            '<div class="kit-head"><h2>Schema.org JSON-LD fix kit</h2>'
             '<button class="copy-btn" type="button" onclick="copySchema(this)">Copy JSON-LD</button></div>'
             f'<pre><code id="schema-kit">{escaped_ld}</code></pre></section>'
         )

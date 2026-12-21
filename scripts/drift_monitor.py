@@ -9,6 +9,10 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
+import score_audit as _sa  # noqa: E402
+
 SEVERITY_ORDER = {"CRITICAL": 0, "WARNING": 1, "INFO": 2}
 SECURITY_HEADERS = [
     "strict-transport-security",
@@ -39,6 +43,73 @@ def clean_domain_key(preflight: dict, audits_root: Path | None = None) -> str:
     return key
 
 
+def is_degraded_snapshot(snap: dict) -> bool:
+    """True when the homepage fetch failed (None or 5xx) or HTML scan is missing."""
+    st = snap.get("final_status")
+    if st is None or (isinstance(st, int) and st >= 500):
+        return True
+    if snap.get("html_scan_present") is False:
+        return True
+    return False
+
+
+def _extract_check_maps(scorecard: dict | None) -> tuple[dict[str, str], dict[str, float], dict[str, str]]:
+    statuses: dict[str, str] = {}
+    weights: dict[str, float] = {}
+    pillars: dict[str, str] = {}
+    if not isinstance(scorecard, dict):
+        return statuses, weights, pillars
+    for c in scorecard.get("checks") or []:
+        if not isinstance(c, dict) or not c.get("id"):
+            continue
+        st = c.get("status")
+        if st in _sa.STATUS_SCORE:
+            cid = str(c["id"])
+            statuses[cid] = str(st)
+            try:
+                weights[cid] = float(c.get("weight", 1.0))
+            except (TypeError, ValueError):
+                weights[cid] = 1.0
+            pillars[cid] = str(c.get("pillar", ""))
+    return statuses, weights, pillars
+
+
+def _compute_like_for_like_delta(prev: dict, curr: dict) -> tuple[float | None, int, bool]:
+    """Return (delta_over_shared_checks, shared_count, sets_differ)."""
+    p_map = prev.get("check_statuses")
+    c_map = curr.get("check_statuses")
+    if not isinstance(p_map, dict) or not isinstance(c_map, dict):
+        return None, 0, False
+    shared = set(p_map) & set(c_map)
+    sets_differ = set(p_map) != set(c_map)
+    if not shared:
+        return None, 0, sets_differ
+    p_w = prev.get("check_weights") or {}
+    c_w = curr.get("check_weights") or {}
+    p_pil = prev.get("check_pillars") or {}
+    c_pil = curr.get("check_pillars") or {}
+
+    def _score_subset(s_map: dict, w_map: dict, pil_map: dict) -> float | None:
+        ws = 0.0
+        aw = 0.0
+        for pid, pw in _sa.PILLAR_WEIGHTS.items():
+            ids = [cid for cid in shared if pil_map.get(cid) == pid]
+            if not ids:
+                continue
+            earned = sum(_sa.STATUS_SCORE[s_map[cid]] * float(w_map.get(cid, 1.0)) for cid in ids)
+            possible = sum(float(w_map.get(cid, 1.0)) for cid in ids)
+            if possible > 0:
+                ws += (earned / possible) * 100.0 * pw
+                aw += pw
+        return round(ws / aw, 1) if aw > 0 else None
+
+    p_lfl = _score_subset(p_map, p_w, p_pil)
+    c_lfl = _score_subset(c_map, c_w, c_pil)
+    if p_lfl is None or c_lfl is None:
+        return None, len(shared), sets_differ
+    return round(c_lfl - p_lfl, 1), len(shared), sets_differ
+
+
 def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict | None = None) -> dict:
     hp = preflight.get("homepage_trace") or {}
     cache = hp.get("cache_and_server_headers") or {}
@@ -57,12 +128,15 @@ def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict
 
     suspicious = sm.get("suspicious_url_flags") or {}
     suspicious_counts = {k: len(v) for k, v in suspicious.items() if isinstance(v, list)}
+    gb_blocked = robots.get("googlebot_blocked_sample") or []
+    check_statuses, check_weights, check_pillars = _extract_check_maps(scorecard)
 
-    return {
+    snap = {
         "captured_at_utc": preflight.get("checked_at_utc")
         or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "final_url": hp.get("final_url"),
         "final_status": hp.get("final_status"),
+        "html_scan_present": bool(html) if "homepage_html_quick_scan" in preflight else True,
         "redirect_count": hp.get("redirect_count", 0),
         "x_robots_tag": hp.get("x_robots_tag"),
         "cache_control": cache.get("cache-control"),
@@ -72,6 +146,7 @@ def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict
         "tls_partial_chain": bool(tls.get("partial_chain_suspected")),
         "robots_status": robots.get("status"),
         "ai_crawler_flat": ai_flat,
+        "googlebot_blocked_sample_count": len(gb_blocked),
         "sitemap_status": sm.get("root_status"),
         "sitemap_url_count": sm.get("total_urls_sampled", 0),
         "suspicious_counts": suspicious_counts,
@@ -89,12 +164,21 @@ def extract_snapshot(preflight: dict, scorecard: dict | None = None, crawl: dict
         "overall_score": scorecard.get("overall_score") if isinstance(scorecard, dict) else None,
         "rubric_version": scorecard.get("rubric_version") if isinstance(scorecard, dict) else None,
         "coverage_measured": scorecard.get("measured_checks") if isinstance(scorecard, dict) else None,
+        "check_statuses": check_statuses or None,
+        "check_weights": check_weights or None,
+        "check_pillars": check_pillars or None,
         "crawl_counts": (
-            {k: int(((crawl.get("summary") or {}).get("issue_counts") or {}).get(k, 0)) for k in TRACKED_CRAWL_CRITICAL + TRACKED_CRAWL_WARNING}
+            {
+                k: int(((crawl.get("summary") or {}).get("issue_counts") or {}).get(k, 0))
+                for k in TRACKED_CRAWL_CRITICAL + TRACKED_CRAWL_WARNING
+                if ((crawl.get("summary") or {}).get("issue_counts") or {}).get(k) is not None
+            }
             if isinstance(crawl, dict)
             else None
         ),
     }
+    snap["degraded"] = is_degraded_snapshot(snap)
+    return snap
 
 
 def add_event(events: list[dict], severity: str, rule: str, previous: object, current: object, action: str) -> None:
@@ -109,6 +193,22 @@ def add_event(events: list[dict], severity: str, rule: str, previous: object, cu
 
 def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
     events: list[dict] = []
+
+    # 0. Degraded run guard: avoid cascading spurious CRITICALs from a failed fetch
+    if curr.get("degraded") or (
+        curr.get("html_scan_present") is False
+        or (isinstance(curr.get("final_status"), int) and curr["final_status"] >= 500)
+        or (curr.get("final_status") is None and "final_status" in curr)
+    ):
+        add_event(
+            events,
+            "CRITICAL",
+            "homepage_http_error",
+            prev.get("final_status"),
+            curr.get("final_status"),
+            "Degraded run (5xx/unreachable/missing HTML); baseline preserved. Re-run after site recovers.",
+        )
+        return events
 
     # 1. HTTP availability
     p_st, c_st = prev.get("final_status"), curr.get("final_status")
@@ -133,7 +233,7 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
 
     # 4. Canonical & core metadata
     if prev.get("canonical") != curr.get("canonical"):
-        sev = "CRITICAL" if prev.get("canonical") and not curr.get("canonical") else "CRITICAL"
+        sev = "CRITICAL" if prev.get("canonical") and not curr.get("canonical") else "WARNING"
         add_event(events, sev, "canonical_changed", prev.get("canonical"), curr.get("canonical"), "Verify canonical target matches the intended live URL.")
     for field, rule in (
         ("title", "title_changed"),
@@ -144,10 +244,9 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
             add_event(events, "WARNING", rule, prev.get(field), curr.get(field), f"Confirm {field} update was intentional and keeps target intent aligned.")
 
     # 5. Cache & security headers
-    p_cc, c_cc = str(prev.get("cache_control") or "").lower(), str(curr.get("cache_control") or "").lower()
-    had_no_store = any(tok in p_cc for tok in ("no-store", "no-cache"))
-    has_no_store = any(tok in c_cc for tok in ("no-store", "no-cache"))
-    if has_no_store and not had_no_store:
+    p_cc_status, _ = _rules.classify_cache_control(prev.get("cache_control"))
+    c_cc_status, _ = _rules.classify_cache_control(curr.get("cache_control"))
+    if c_cc_status in ("fail", "warn") and p_cc_status == "pass":
         add_event(events, "WARNING", "cache_control_regressed", prev.get("cache_control"), curr.get("cache_control"), "Restore full-page caching on public templates to protect TTFB/LCP.")
     p_sec = set(prev.get("security_headers_present") or [])
     c_sec = set(curr.get("security_headers_present") or [])
@@ -169,6 +268,10 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
     c_ai = curr.get("ai_crawler_flat") or {}
     if c_ai.get("Googlebot") == "disallowed_root" and p_ai.get("Googlebot") != "disallowed_root":
         add_event(events, "CRITICAL", "googlebot_blocked", p_ai.get("Googlebot"), c_ai.get("Googlebot"), "Remove root Disallow for Googlebot immediately.")
+    p_gb_cnt = int(prev.get("googlebot_blocked_sample_count") or 0)
+    c_gb_cnt = int(curr.get("googlebot_blocked_sample_count") or 0)
+    if c_gb_cnt > p_gb_cnt:
+        add_event(events, "CRITICAL", "googlebot_blocked_paths_increased", p_gb_cnt, c_gb_cnt, "Review robots.txt Disallow rules blocking sampled site URLs from Googlebot.")
     for bot in AI_SEARCH_BOTS:
         if c_ai.get(bot) == "disallowed_root" and p_ai.get(bot) != "disallowed_root":
             add_event(events, "WARNING", f"ai_search_bot_blocked:{bot}", p_ai.get(bot), c_ai.get(bot), f"Confirm whether blocking {bot} from live citations was intentional.")
@@ -199,19 +302,29 @@ def diff_snapshots(prev: dict, curr: dict) -> list[dict]:
     if new_og_issues:
         add_event(events, "WARNING", "og_image_issue_introduced", prev.get("og_image_issues"), curr.get("og_image_issues"), f"Fix og:image issues: {', '.join(new_og_issues)}.")
 
-    # 10. Overall score delta & rubric version guard (when scorecards provided)
+    # 10. Overall score delta & rubric/coverage guard (when scorecards provided)
     p_rv, c_rv = prev.get("rubric_version"), curr.get("rubric_version")
-    if p_rv and c_rv and p_rv != c_rv:
-        add_event(events, "WARNING", "rubric_version_mismatch", p_rv, c_rv, "Scoring rubric weights changed between snapshots; interpret score delta cautiously.")
-    p_sc, c_sc = prev.get("overall_score"), curr.get("overall_score")
-    if isinstance(p_sc, (int, float)) and isinstance(c_sc, (int, float)) and p_sc != c_sc:
-        delta = round(c_sc - p_sc, 1)
-        if delta <= -10:
-            add_event(events, "CRITICAL", "audit_score_dropped", p_sc, c_sc, f"Audit health rubric dropped {abs(delta)} points; investigate top regressions.")
-        elif delta <= -4:
-            add_event(events, "WARNING", "audit_score_slipped", p_sc, c_sc, f"Audit health rubric slipped {abs(delta)} points; review changed checks.")
-        elif delta > 0:
-            add_event(events, "INFO", "audit_score_improved", p_sc, c_sc, f"Audit health rubric improved +{delta} points.")
+    rubric_mismatch = bool(p_rv and c_rv and p_rv != c_rv)
+    if rubric_mismatch:
+        add_event(events, "WARNING", "rubric_version_mismatch", p_rv, c_rv, "Scoring rubric weights changed between snapshots; score delta suppressed.")
+    else:
+        lfl_delta, lfl_cnt, sets_differ = _compute_like_for_like_delta(prev, curr)
+        if sets_differ:
+            add_event(events, "INFO", "coverage_changed", prev.get("coverage_measured"), curr.get("coverage_measured"), f"Measured check sets differ ({lfl_cnt} shared); score delta computed like-for-like only.")
+        else:
+            if lfl_delta is not None:
+                delta_to_report = lfl_delta
+            else:
+                p_sc, c_sc = prev.get("overall_score"), curr.get("overall_score")
+                delta_to_report = round(c_sc - p_sc, 1) if isinstance(p_sc, (int, float)) and isinstance(c_sc, (int, float)) else None
+            p_sc, c_sc = prev.get("overall_score"), curr.get("overall_score")
+            if delta_to_report is not None and delta_to_report != 0:
+                if delta_to_report <= -10:
+                    add_event(events, "CRITICAL", "audit_score_dropped", p_sc, c_sc, f"Audit health rubric dropped {abs(delta_to_report)} points; investigate top regressions.")
+                elif delta_to_report <= -4:
+                    add_event(events, "WARNING", "audit_score_slipped", p_sc, c_sc, f"Audit health rubric slipped {abs(delta_to_report)} points; review changed checks.")
+                elif delta_to_report > 0:
+                    add_event(events, "INFO", "audit_score_improved", p_sc, c_sc, f"Audit health rubric improved +{delta_to_report} points.")
 
     # 11. Crawl-level regressions (only when BOTH snapshots recorded crawl_counts)
     p_ccnt = prev.get("crawl_counts")
@@ -270,6 +383,30 @@ def render_markdown(report: dict) -> str:
     return "\n".join(lines)
 
 
+def _load_baseline_snapshot(store_dir: Path, explicit_prev: str | None) -> dict | None:
+    if explicit_prev:
+        p = Path(explicit_prev)
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    latest = store_dir / "latest.json"
+    if latest.exists():
+        data = json.loads(latest.read_text(encoding="utf-8"))
+        if not data.get("degraded"):
+            return data
+    if store_dir.is_dir():
+        dated_files = sorted(
+            (p for p in store_dir.glob("*.json") if p.name != "latest.json"),
+            reverse=True,
+        )
+        for df in dated_files:
+            try:
+                data = json.loads(df.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not data.get("degraded"):
+                return data
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Save snapshots and detect SEO/technical drift between audits.")
     ap.add_argument("preflight_json", help="Path to current preflight.json")
@@ -294,27 +431,28 @@ def main() -> int:
     store_dir = Path(args.store_dir).resolve() if args.store_dir else (audits_root / domain / "snapshots").resolve()
     if not args.store_dir and not store_dir.is_relative_to(audits_root):
         raise ValueError(f"Resolved snapshot directory escapes audits root: {store_dir}")
-    prev_path = Path(args.previous) if args.previous else store_dir / "latest.json"
 
     curr_snap = extract_snapshot(preflight, scorecard, crawl)
     curr_snap["snapshot_date"] = snap_date
 
     baseline_created = False
-    prev_snap = None
+    prev_snap = _load_baseline_snapshot(store_dir, args.previous)
     events: list[dict] = []
 
-    if prev_path.exists():
-        prev_snap = json.loads(prev_path.read_text(encoding="utf-8"))
+    if prev_snap is not None:
         events = diff_snapshots(prev_snap, curr_snap)
     else:
         baseline_created = True
+        if curr_snap.get("degraded"):
+            events = diff_snapshots({}, curr_snap)
 
     if args.save:
         store_dir.mkdir(parents=True, exist_ok=True)
         dated = store_dir / f"{snap_date}.json"
         payload = json.dumps(curr_snap, indent=2) + "\n"
         dated.write_text(payload, encoding="utf-8")
-        (store_dir / "latest.json").write_text(payload, encoding="utf-8")
+        if not curr_snap.get("degraded"):
+            (store_dir / "latest.json").write_text(payload, encoding="utf-8")
 
     counts = {
         "CRITICAL": sum(1 for e in events if e["severity"] == "CRITICAL"),

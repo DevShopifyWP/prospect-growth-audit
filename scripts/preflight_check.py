@@ -20,6 +20,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
 from _version import VERSION  # noqa: E402
 
 BOT_PRODUCT_TOKEN = "ProspectGrowthAudit"
@@ -880,9 +881,9 @@ def probe_ai_bot_access(url: str) -> dict:
     return results
 
 
-def parse_schema_types(chunks: list[str]) -> tuple[list[str], list[str]]:
+def parse_schema_types(chunks: list[str], own_hosts: set[str] | None = None) -> tuple[list[str], list[str]]:
     types: set[str] = set()
-    staging_refs: list[str] = []
+    staging_refs: set[str] = set()
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
@@ -898,18 +899,16 @@ def parse_schema_types(chunks: list[str]) -> tuple[list[str], list[str]]:
                 walk(item)
 
     for chunk in chunks:
-        low = chunk.lower()
-        for hint in STAGING_DOMAIN_HINTS:
-            if hint in low and hint not in staging_refs:
-                staging_refs.append(hint)
         try:
-            walk(json.loads(chunk))
+            parsed = json.loads(chunk)
         except Exception:
             continue
-    return sorted(types), staging_refs
+        staging_refs.update(_rules.find_staging_urls(parsed, own_hosts=own_hosts))
+        walk(parsed)
+    return sorted(types), sorted(staging_refs)
 
 
-def inspect_homepage_html(html: str) -> dict:
+def inspect_homepage_html(html: str, own_hosts: set[str] | None = None) -> dict:
     parser = HeadQuickParser()
     try:
         parser.feed(html)
@@ -918,15 +917,15 @@ def inspect_homepage_html(html: str) -> dict:
 
     title = " ".join("".join(parser.title_parts).split()) or None
     h1_first = " ".join("".join(parser.h1_parts).split()) or None
-    schema_types, schema_staging_hints = parse_schema_types(parser.ld_json_chunks)
+    schema_types, schema_staging_hints = parse_schema_types(parser.ld_json_chunks, own_hosts=own_hosts)
 
     og_issues = []
     if parser.og_image:
         if parser.og_image.lower().startswith("http://"):
             og_issues.append("insecure_http_og_image")
-        for hint in STAGING_DOMAIN_HINTS:
-            if hint in parser.og_image.lower():
-                og_issues.append(f"staging_domain_in_og_image:{hint}")
+        og_hit = _rules.check_staging_url(parser.og_image, own_hosts=own_hosts)
+        if og_hit:
+            og_issues.append(f"staging_domain_in_og_image:{og_hit}")
 
     analytics_detected = {
         name: sorted(set(re.findall(pat, html, flags=re.IGNORECASE)))[:5]
@@ -1025,8 +1024,10 @@ def main() -> int:
     robots_res = fetch_text(robots_url, user_agent=ua)
     robots_info = {"url": robots_url, "status": robots_res.get("status")}
     sitemaps_found: list[str] = []
+    robots_groups: list[dict] = []
     if robots_res.get("status") == 200:
         parsed_robots = parse_robots(robots_res["content"])
+        robots_groups = parsed_robots.get("groups") or []
         parsed_robots_compact = {k: v for k, v in parsed_robots.items() if k != "groups"}
         robots_info.update(parsed_robots_compact)
         robots_info["google_user_triggered_note"] = (
@@ -1037,7 +1038,42 @@ def main() -> int:
         sitemaps_found = parsed_robots["sitemaps_declared"]
 
     sitemap_target = sitemaps_found[0] if sitemaps_found else f"{final_origin}/sitemap.xml"
-    sitemap_info = inspect_sitemaps(sitemap_target)
+    sm_full = collect_sitemap_urls(sitemap_target, max_children=10, max_urls=5000)
+    sitemap_all_urls = sm_full["all_urls"]
+    sitemap_info: dict = {
+        "root_url": sitemap_target,
+        "root_status": sm_full["root_status"],
+        "is_index": sm_full["is_index"],
+        "child_sitemaps": sm_full["child_sitemaps"],
+        "total_urls_sampled": len(sitemap_all_urls),
+        "latest_lastmod": sm_full["latest_lastmod"],
+        "sample_urls": sitemap_all_urls[:15],
+        "suspicious_url_flags": flag_suspicious_urls(sitemap_all_urls),
+        "error": sm_full.get("error"),
+    }
+    if sm_full["is_index"]:
+        sitemap_info["child_count_declared"] = sm_full["child_count_declared"]
+
+    if robots_groups:
+        gb_sample: list[str] = [final_url]
+        seen_gb: set[str] = {final_url}
+        for u in sitemap_all_urls:
+            if u not in seen_gb:
+                seen_gb.add(u)
+                gb_sample.append(u)
+            if len(gb_sample) >= 26:
+                break
+        gb_blocked: list[str] = []
+        for u in gb_sample:
+            pu = urllib.parse.urlparse(u)
+            target_path = (pu.path or "/") + (f"?{pu.query}" if pu.query else "")
+            if not robots_match_allows(robots_groups, "Googlebot", target_path):
+                gb_blocked.append(u)
+        robots_info["googlebot_sample_checked"] = len(gb_sample)
+        robots_info["googlebot_blocked_sample"] = gb_blocked
+        robots_info["googlebot_blocked_sample_note"] = (
+            "Sample-based check (homepage + up to 25 sampled sitemap URLs); does not test uncrawled paths."
+        )
 
     llms_res = fetch_text(f"{final_origin}/llms.txt", max_bytes=4096, user_agent=ua)
     ai_catalog_res = fetch_text(f"{final_origin}/.well-known/ai-catalog.json", max_bytes=4096, user_agent=ua)
@@ -1050,7 +1086,8 @@ def main() -> int:
             check_schannel=not args.skip_schannel,
         )
 
-    homepage_quick = inspect_homepage_html(home_trace.get("body", "")) if home_trace.get("body") else {}
+    own_hosts = _rules.normalize_own_hosts({final_parsed.hostname or "", parsed.hostname or ""})
+    homepage_quick = inspect_homepage_html(home_trace.get("body", ""), own_hosts=own_hosts) if home_trace.get("body") else {}
     final_host = (final_parsed.hostname or parsed.hostname or "").lower().removeprefix("www.")
 
     result = {

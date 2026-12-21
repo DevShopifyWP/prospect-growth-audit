@@ -154,7 +154,24 @@ def check_common(text: str, label: str) -> list[str]:
     return errors
 
 
-def validate_audit(text: str) -> tuple[list[str], list[str], dict]:
+REQUIRED_FILES_BY_MODE = {
+    "full": ("client-audit.md", "site-crawl.json", "scorecard.json", "schema-report.json", "audit-report.html"),
+    "page": ("page-audit.md", "scorecard.json", "schema-report.json", "audit-report.html"),
+    "prospect": ("client-audit.md", "cold-email.md", "reply-notes.md", "scorecard.json"),
+    "call": ("call-summary.md", "scorecard.json"),
+    "weekly": ("scorecard.json",),
+    "review": ("client-audit.md", "scorecard.json"),
+}
+
+
+def strip_html_visible_text(raw_html: str) -> str:
+    """Extract visible text from HTML (drop script/style blocks and tags) for privacy-wall checks."""
+    cleaned = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def validate_audit(text: str, require_sections: bool = True) -> tuple[list[str], list[str], dict]:
     errors = check_common(text, "client-audit.md")
     warnings: list[str] = []
 
@@ -178,9 +195,11 @@ def validate_audit(text: str) -> tuple[list[str], list[str], dict]:
         if not any(re.search(pat, h) for h in headings):
             missing_sections.append(num)
     if missing_sections:
-        warnings.append(
-            f"client-audit.md: Missing expected section heading(s): {missing_sections} (verify 10-section spec)."
-        )
+        msg = f"client-audit.md: Missing required section heading(s): {missing_sections} (verify 10-section spec; Section 8 is conditional)."
+        if require_sections:
+            errors.append(msg)
+        else:
+            warnings.append(msg)
 
     for required_field in ("Affected URL", "Business Impact", "Recommended Fix", "Priority"):
         if required_field.lower() not in text.lower():
@@ -436,28 +455,38 @@ def main() -> int:
     audit_path = Path(args.audit_path) if args.audit_path else base_dir / "client-audit.md"
     email_path = Path(args.email_path) if args.email_path else base_dir / "cold-email.md"
 
+    for req_name in REQUIRED_FILES_BY_MODE.get(args.mode, ()):
+        if not (base_dir / req_name).exists():
+            msg = f"Missing required file for mode `{args.mode}`: {base_dir / req_name}"
+            if req_name == "client-audit.md" and args.audit_path and Path(args.audit_path).exists():
+                continue
+            if req_name == "cold-email.md" and args.email_path and Path(args.email_path).exists():
+                continue
+            if req_name == "scorecard.json" and args.scorecard and Path(args.scorecard).exists():
+                continue
+            if req_name == "reply-notes.md" and args.reply and Path(args.reply).exists():
+                continue
+            if req_name == "call-summary.md" and args.call_summary and Path(args.call_summary).exists():
+                continue
+            if msg not in all_errors:
+                all_errors.append(msg)
+
     if args.mode in ("prospect", "review", "full"):
-        if not audit_path.exists():
-            all_errors.append(f"Missing required file for mode `{args.mode}`: {audit_path}")
-        else:
-            ae, aw, ast = validate_audit(audit_path.read_text(encoding="utf-8"))
+        if audit_path.exists():
+            ae, aw, ast = validate_audit(audit_path.read_text(encoding="utf-8"), require_sections=True)
             all_errors.extend(ae)
             all_warnings.extend(aw)
             report["audit_stats"] = ast
 
     if args.mode == "page":
         page_path = base_dir / "page-audit.md"
-        if not page_path.exists():
-            all_errors.append(f"Missing required file for mode `page`: {page_path}")
-        else:
+        if page_path.exists():
             pe = check_common(page_path.read_text(encoding="utf-8"), "page-audit.md")
             all_errors.extend(pe)
             report["page_audit_stats"] = {"word_count": len(re.findall(r"\b[\w'-]+\b", page_path.read_text(encoding="utf-8")))}
 
     crawl_path = base_dir / "site-crawl.json"
-    if args.mode == "full" and not crawl_path.exists():
-        all_errors.append(f"Missing required file for mode `full`: {crawl_path}")
-    elif crawl_path.exists():
+    if crawl_path.exists():
         try:
             cdata = json.loads(crawl_path.read_text(encoding="utf-8"))
             report["site_crawl_stats"] = cdata.get("summary", {})
@@ -465,9 +494,7 @@ def main() -> int:
             all_errors.append(f"site-crawl.json: Invalid JSON ({e}).")
 
     if args.mode == "prospect":
-        if not email_path.exists():
-            all_errors.append(f"Missing required file for mode `prospect`: {email_path}")
-        else:
+        if email_path.exists():
             ee, ew, est = validate_email(
                 email_path.read_text(encoding="utf-8"),
                 agency_terms=agency_terms,
@@ -497,8 +524,6 @@ def main() -> int:
         all_errors.extend(ce)
         all_warnings.extend(cw)
         report["call_summary_stats"] = cst
-    elif args.mode == "call":
-        all_errors.append(f"Missing required file for mode `call`: {call_path}")
 
     sc_path = Path(args.scorecard) if args.scorecard else base_dir / "scorecard.json"
     if sc_path.exists():
@@ -506,8 +531,6 @@ def main() -> int:
         all_errors.extend(se)
         all_warnings.extend(sw)
         report["scorecard_stats"] = sst
-    elif args.mode == "call":
-        all_errors.append(f"Missing required file for mode `call`: {sc_path}")
 
     schema_path = Path(args.schema) if args.schema else base_dir / "schema-fixes.jsonld"
     if schema_path.exists():
@@ -517,8 +540,17 @@ def main() -> int:
         report["schema_stats"] = jst
 
     drift_path = base_dir / "drift-report.md"
-    if args.mode == "weekly" and not drift_path.exists() and not (base_dir / "weekly-delta.md").exists():
+    weekly_delta_path = base_dir / "weekly-delta.md"
+    if args.mode == "weekly" and not drift_path.exists() and not weekly_delta_path.exists():
         all_errors.append(f"Missing required file for mode `weekly`: {drift_path} or weekly-delta.md")
+    for w_label, w_path in (("drift-report.md", drift_path), ("weekly-delta.md", weekly_delta_path)):
+        if w_path.exists():
+            all_errors.extend(check_common(w_path.read_text(encoding="utf-8"), w_label))
+
+    html_report_path = base_dir / "audit-report.html"
+    if html_report_path.exists():
+        visible_html = strip_html_visible_text(html_report_path.read_text(encoding="utf-8"))
+        all_errors.extend(check_common(visible_html, "audit-report.html"))
 
     report["passed"] = len(all_errors) == 0
     report["error_count"] = len(all_errors)

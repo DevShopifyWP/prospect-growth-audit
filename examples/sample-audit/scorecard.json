@@ -1,6 +1,6 @@
 {
   "domain": "acme-example.invalid",
-  "rubric_version": "1.0.0",
+  "rubric_version": "1.2.0",
   "overall_score": 74.2,
   "grade": "C",
   "delta_vs_previous": 4.5,
@@ -8,14 +8,68 @@
   "measured_checks": 19,
   "total_checks": 25,
   "coverage": "19/25 checks measured",
-  "inputs_used": ["preflight", "crawl", "schema_report"],
+  "inputs_used": [
+    "preflight",
+    "crawl",
+    "schema_report"
+  ],
   "rubric_disclaimer": "Evidence-based Audit Health Rubric computed strictly from measured checklist items (unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction.",
   "pillars": {
-    "technical_crawl": { "label": "Technical & Crawl", "weight_pct": 20, "score": 82.0, "grade": "B", "measured_checks": 7, "total_checks": 7 },
-    "performance_cwv": { "label": "Performance & CWV (Lab)", "weight_pct": 15, "score": 50.0, "grade": "F", "measured_checks": 1, "total_checks": 3 },
-    "onpage_content": { "label": "On-Page & Content", "weight_pct": 15, "score": 70.0, "grade": "C", "measured_checks": 4, "total_checks": 5 },
-    "structured_data": { "label": "Structured Data & Schema", "weight_pct": 15, "score": 65.0, "grade": "D", "measured_checks": 2, "total_checks": 2 },
-    "ai_search_readiness": { "label": "AI Search Access & Readiness", "weight_pct": 15, "score": 100.0, "grade": "A", "measured_checks": 2, "total_checks": 3 },
-    "ux_accessibility_cro": { "label": "UI/UX, Accessibility & CRO", "weight_pct": 20, "score": 75.0, "grade": "C", "measured_checks": 3, "total_checks": 5 }
-  }
+    "technical_crawl": {
+      "label": "Technical & Crawl",
+      "weight_pct": 20,
+      "score": 82.0,
+      "grade": "B",
+      "measured_checks": 7,
+      "total_checks": 7
+    },
+    "performance_cwv": {
+      "label": "Performance & Core Web Vitals",
+      "weight_pct": 15,
+      "score": null,
+      "grade": "N/A",
+      "measured_checks": 1,
+      "total_checks": 3,
+      "status": "insufficient_evidence",
+      "evidence_share": 0.1818,
+      "data_sources": {
+        "browser": 0,
+        "preflight": 1
+      }
+    },
+    "onpage_content": {
+      "label": "On-Page & Content",
+      "weight_pct": 15,
+      "score": 70.0,
+      "grade": "C",
+      "measured_checks": 4,
+      "total_checks": 5
+    },
+    "structured_data": {
+      "label": "Structured Data & Schema",
+      "weight_pct": 15,
+      "score": 65.0,
+      "grade": "D",
+      "measured_checks": 2,
+      "total_checks": 2
+    },
+    "ai_search_readiness": {
+      "label": "AI Search Access & Readiness",
+      "weight_pct": 15,
+      "score": 100.0,
+      "grade": "A",
+      "measured_checks": 2,
+      "total_checks": 3
+    },
+    "ux_accessibility_cro": {
+      "label": "UI/UX, Accessibility & CRO",
+      "weight_pct": 20,
+      "score": 75.0,
+      "grade": "C",
+      "measured_checks": 3,
+      "total_checks": 5
+    }
+  },
+  "min_pillar_evidence_share": 0.3,
+  "provisional": true
 }

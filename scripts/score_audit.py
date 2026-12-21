@@ -3,8 +3,15 @@
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
+
+VALID_STATUSES = frozenset({"pass", "warn", "fail", "unverified", "not_applicable"})
+MAX_CHECK_WEIGHT = 5.0
 
 
 def _load_scoring_config() -> dict:
@@ -17,7 +24,8 @@ def _load_scoring_config() -> dict:
         except Exception:
             pass
     return {
-        "rubric_version": "1.1.0",
+        "rubric_version": "1.2.0",
+        "min_pillar_evidence_share": 0.30,
         "pillar_weights": {
             "technical_crawl": 0.20,
             "performance_cwv": 0.15,
@@ -43,7 +51,8 @@ def _load_scoring_config() -> dict:
 
 
 _SCORING_CFG = _load_scoring_config()
-RUBRIC_VERSION: str = str(_SCORING_CFG.get("rubric_version", "1.1.0"))
+RUBRIC_VERSION: str = str(_SCORING_CFG.get("rubric_version", "1.2.0"))
+MIN_PILLAR_EVIDENCE_SHARE: float = float(_SCORING_CFG.get("min_pillar_evidence_share", 0.30))
 PILLAR_WEIGHTS: dict[str, float] = _SCORING_CFG["pillar_weights"]
 PILLAR_LABELS: dict[str, str] = _SCORING_CFG["pillar_labels"]
 STATUS_SCORE: dict[str, float] = _SCORING_CFG["status_scores"]
@@ -112,11 +121,21 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
         items.append(check("https_variants", "technical_crawl", "All host variants enforce HTTPS cleanly", "unverified", 1.5))
 
     rb_st = robots.get("status")
-    items.append(check("robots_accessible", "technical_crawl", "robots.txt accessible (HTTP 200)", "pass" if rb_st == 200 else ("warn" if rb_st == 404 else "fail"), 1.0, f"status={rb_st}"))
+    if rb_st is None:
+        rb_status, rb_note = "unverified", "status=None (robots.txt check missing or unreachable)"
+    elif rb_st == 200:
+        rb_status, rb_note = "pass", "status=200"
+    elif rb_st == 404:
+        rb_status, rb_note = "pass", "status=404 (treated as no crawl restrictions by Google)"
+    else:
+        rb_status, rb_note = "fail", f"status={rb_st}"
+    items.append(check("robots_accessible", "technical_crawl", "robots.txt accessible or absent (200/404)", rb_status, 1.0, rb_note))
 
     sm_st = sm.get("root_status")
     sm_cnt = sm.get("total_urls_sampled", 0)
-    if sm_st == 200 and sm_cnt > 0:
+    if sm_st is None:
+        items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "unverified", 1.5, "status=None (sitemap check missing or unreachable)"))
+    elif sm_st == 200 and sm_cnt > 0:
         items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "pass", 1.5, f"{sm_cnt} URLs sampled"))
     elif sm_st == 200:
         items.append(check("sitemap_health", "technical_crawl", "XML sitemap healthy and populated", "warn", 1.5, "Sitemap returned 200 with 0 URLs sampled."))
@@ -158,14 +177,18 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
     else:
         items.append(check("analytics_tag", "technical_crawl", "GA4 or GTM tag detected on homepage", "unverified", 1.0, "Homepage HTML quick scan missing from preflight.json."))
 
-    # --- Pillar 2: Performance & CWV (Lab) ---
-    cc = str(cache.get("cache-control") or "").lower()
-    if any(t in cc for t in ("no-store", "no-cache")):
-        items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", "fail", 2.0, f"Cache-Control: {cache.get('cache-control')}"))
-    elif cc:
-        items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", "pass", 2.0, f"Cache-Control: {cache.get('cache-control')}"))
+    # --- Pillar 2: Performance & Core Web Vitals ---
+    cc_raw = cache.get("cache-control")
+    cc_status, cc_reason = _rules.classify_cache_control(str(cc_raw) if cc_raw is not None else None)
+    if cc_status == "fail":
+        cc_note = f"Cache-Control: {cc_raw} (no-store prevents caching)"
+    elif cc_status == "warn":
+        cc_note = f"Cache-Control: {cc_raw} (no-cache means revalidate before reuse per RFC 9111; verify CDN/page cache)"
+    elif cc_status == "pass":
+        cc_note = f"Cache-Control: {cc_raw}"
     else:
-        items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", "unverified", 2.0))
+        cc_note = "Cache-Control header absent"
+    items.append(check("page_caching", "performance_cwv", "Public page cacheable (no `no-store`)", cc_status, 1.0, cc_note))
 
     items.append(check("lab_lcp_ttfb", "performance_cwv", "Lab LCP/TTFB within acceptable range", "unverified", 2.5, "Run browser/Lighthouse check to measure.", source="browser"))
     items.append(check("lab_inp_cls", "performance_cwv", "Lab responsiveness & layout stability", "unverified", 2.0, "Run browser UX probe / DevTools check.", source="browser"))
@@ -209,7 +232,20 @@ def seed_checks_from_preflight(pf: dict) -> list[dict]:
     # --- Pillar 5: AI Search Access & Readiness ---
     # Training bot blocks (GPTBot, ClaudeBot, Google-Extended, Applebot-Extended) are NEUTRAL policy choices, NOT penalized.
     gb = ai_flat.get("Googlebot")
-    items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "fail" if gb == "disallowed_root" else ("pass" if gb else "unverified"), 2.5, f"Googlebot={gb}"))
+    gb_blocked_sample = robots.get("googlebot_blocked_sample") or []
+    gb_sample_checked = int(robots.get("googlebot_sample_checked") or 0)
+    if gb == "disallowed_root":
+        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "fail", 2.5, f"Googlebot={gb}"))
+    elif gb_blocked_sample:
+        ratio = len(gb_blocked_sample) / max(1, gb_sample_checked)
+        sev = "fail" if (len(gb_blocked_sample) >= 3 or ratio >= 0.25) else "warn"
+        sample_lbl = f"{len(gb_blocked_sample)}/{gb_sample_checked}" if gb_sample_checked else str(len(gb_blocked_sample))
+        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", sev, 2.5, f"Sample-based: {sample_lbl} URL(s) blocked for Googlebot in robots.txt"))
+    elif gb:
+        note = f"Googlebot={gb}" + (f" ({gb_sample_checked} sampled URLs allowed)" if gb_sample_checked else "")
+        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "pass", 2.5, note))
+    else:
+        items.append(check("googlebot_allowed", "ai_search_readiness", "Googlebot allowed (Search, AI Overviews, AI Mode)", "unverified", 2.5, f"Googlebot={gb}"))
 
     search_bots = ("OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "Applebot")
     blocked_search = [b for b in search_bots if ai_flat.get(b) == "disallowed_root"]
@@ -253,9 +289,15 @@ def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
     checks.append(check("crawl_broken_links", "technical_crawl", "No broken internal links found in crawl", "pass" if brk == 0 else "fail", 2.0, f"{brk} broken internal link(s)", source="crawl"))
 
     sm_bad = int(ic.get("sitemap_urls_non_200") or 0) + int(ic.get("robots_blocked_sitemap_urls") or 0)
-    orph = int(ic.get("orphan_sitemap_urls") or 0)
-    sm_status = "pass" if (sm_bad == 0 and orph == 0) else ("fail" if sm_bad > 0 else "warn")
-    checks.append(check("crawl_sitemap_clean", "technical_crawl", "Sitemap URLs return 200, unblocked, and linked", sm_status, 1.5, f"non200/blocked={sm_bad}, orphan={orph}", source="crawl"))
+    orphan_eval = s.get("orphan_check_evaluated")
+    if orphan_eval is False:
+        sm_status = "pass" if sm_bad == 0 else "fail"
+        sm_note = f"non200/blocked={sm_bad}, orphans=not evaluated (crawl capped or sitemap truncated)"
+    else:
+        orph = int(ic.get("orphan_sitemap_urls") or 0)
+        sm_status = "pass" if (sm_bad == 0 and orph == 0) else ("fail" if sm_bad > 0 else "warn")
+        sm_note = f"non200/blocked={sm_bad}, orphan={orph}"
+    checks.append(check("crawl_sitemap_clean", "technical_crawl", "Sitemap URLs return 200, unblocked, and linked", sm_status, 1.5, sm_note, source="crawl"))
 
     meta_issues = (
         int(ic.get("missing_titles") or 0)
@@ -266,10 +308,11 @@ def apply_crawl_checks(checks: list[dict], crawl: dict) -> list[dict]:
     meta_st = "pass" if meta_issues == 0 else ("warn" if meta_issues <= max(2, pages // 10) else "fail")
     checks.append(check("crawl_meta_dupes", "onpage_content", "Unique titles, meta descriptions & H1s across crawl", meta_st, 2.0, f"{meta_issues} title/meta/H1 issue(s)", source="crawl"))
 
-    thin = int(ic.get("thin_pages_under_200_words") or 0)
-    thin_ratio = thin / pages
-    thin_st = "pass" if thin == 0 else ("warn" if thin_ratio <= 0.1 else "fail")
-    checks.append(check("crawl_thin_pages", "onpage_content", "Main-content depth (`>=200` words) across crawl", thin_st, 1.5, f"{thin}/{pages} thin page(s)", source="crawl"))
+    # Short pages are surfaced for manual review only (not scored — word count is not a Google thin-content metric).
+    short_cnt = ic.get("short_pages_under_50_words_review")
+    if short_cnt is None:
+        short_cnt = ic.get("thin_pages_under_200_words") or 0
+    checks.append(check("crawl_short_pages_review", "onpage_content", "Short pages flagged for manual review (unscored)", "not_applicable", 0.0, f"{short_cnt}/{pages} page(s) flagged for manual review", source="crawl"))
 
     inv_ld = int(ic.get("invalid_json_ld_pages") or 0) + int(ic.get("staging_schema_pages") or 0)
     checks.append(check("crawl_jsonld_errors", "structured_data", "Crawl free of invalid/staging JSON-LD blocks", "pass" if inv_ld == 0 else "fail", 1.5, f"{inv_ld} page(s) with invalid or staging JSON-LD", source="crawl"))
@@ -320,29 +363,103 @@ def apply_psi_checks(checks: list[dict], psi: dict) -> list[dict]:
     return checks
 
 
-def merge_overrides(checks: list[dict], overrides_data: dict | list) -> list[dict]:
+def _validate_override_weight(raw: object, cid: str, warnings: list[str] | None) -> float | None:
+    try:
+        w = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        if warnings is not None:
+            warnings.append(f"Ignored invalid weight {raw!r} on override `{cid}` (must be a finite number 0-{MAX_CHECK_WEIGHT:g}).")
+        return None
+    if not math.isfinite(w) or w < 0.0 or w > MAX_CHECK_WEIGHT:
+        if warnings is not None:
+            warnings.append(f"Ignored out-of-range weight {raw!r} on override `{cid}` (must be 0-{MAX_CHECK_WEIGHT:g}).")
+        return None
+    return w
+
+
+def merge_overrides(checks: list[dict], overrides_data: dict | list, warnings: list[str] | None = None) -> list[dict]:
     by_id = {c["id"]: c for c in checks}
     incoming = overrides_data.get("checks", overrides_data) if isinstance(overrides_data, dict) else overrides_data
     for ov in incoming:
         if not isinstance(ov, dict) or "id" not in ov:
             continue
-        cid = ov["id"]
+        cid = str(ov["id"])
+        raw_status = ov.get("status")
+        if raw_status is not None and raw_status not in VALID_STATUSES:
+            if warnings is not None:
+                warnings.append(f"Ignored invalid status {raw_status!r} on override `{cid}` (allowed: {', '.join(sorted(VALID_STATUSES))}).")
+            continue
+        parsed_weight: float | None = None
+        if "weight" in ov:
+            parsed_weight = _validate_override_weight(ov["weight"], cid, warnings)
+            if parsed_weight is None:
+                continue
         if cid in by_id:
-            by_id[cid].update({k: v for k, v in ov.items() if k in ("status", "note", "weight", "label", "pillar")})
+            for k in ("status", "note", "label", "pillar"):
+                if k in ov:
+                    if k == "pillar" and ov[k] not in PILLAR_WEIGHTS:
+                        if warnings is not None:
+                            warnings.append(f"Ignored unknown pillar {ov[k]!r} on override `{cid}`.")
+                        continue
+                    by_id[cid][k] = ov[k]
+            if parsed_weight is not None:
+                by_id[cid]["weight"] = parsed_weight
             by_id[cid]["source"] = ov.get("source", "browser")
         elif ov.get("pillar") in PILLAR_WEIGHTS:
-            c = check(cid, ov["pillar"], str(ov.get("label", cid)), str(ov.get("status", "unverified")), float(ov.get("weight", 1.0)), str(ov.get("note", "")), str(ov.get("source", "browser")))
+            c = check(
+                cid,
+                ov["pillar"],
+                str(ov.get("label", cid)),
+                str(raw_status or "unverified"),
+                parsed_weight if parsed_weight is not None else 1.0,
+                str(ov.get("note", "")),
+                str(ov.get("source", "browser")),
+            )
             checks.append(c)
             by_id[cid] = c
+        elif warnings is not None:
+            warnings.append(f"Ignored unknown check override `{cid}` (missing valid `pillar`).")
     return checks
 
 
-def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | None = None, inputs_used: list[str] | None = None) -> dict:
+def _compute_weighted_score(checks: list[dict], allowed_ids: set[str] | None = None) -> tuple[float | None, int]:
+    weighted_sum = 0.0
+    active_weight_total = 0.0
+    counted = 0
+    for pid, pweight in PILLAR_WEIGHTS.items():
+        measured = [
+            c for c in checks
+            if c.get("pillar") == pid
+            and c.get("status") in STATUS_SCORE
+            and (allowed_ids is None or c.get("id") in allowed_ids)
+        ]
+        if not measured:
+            continue
+        earned = sum(STATUS_SCORE[c["status"]] * float(c.get("weight", 1.0)) for c in measured)
+        possible = sum(float(c.get("weight", 1.0)) for c in measured)
+        if possible > 0:
+            weighted_sum += (earned / possible) * 100.0 * pweight
+            active_weight_total += pweight
+            counted += len(measured)
+    if active_weight_total <= 0:
+        return None, 0
+    return round(weighted_sum / active_weight_total, 1), counted
+
+
+def compute_scorecard(
+    checks: list[dict],
+    domain: str = "",
+    previous: dict | None = None,
+    inputs_used: list[str] | None = None,
+    override_warnings: list[str] | None = None,
+) -> dict:
     pillars: dict[str, dict] = {}
     weighted_sum = 0.0
     active_weight_total = 0.0
     measured_total = 0
     total_items = 0
+    insufficient_pillars: list[str] = []
+    pillar_measured_weights: dict[str, float] = {}
 
     for pid, pweight in PILLAR_WEIGHTS.items():
         p_checks = [c for c in checks if c["pillar"] == pid and c["status"] != "not_applicable"]
@@ -350,17 +467,22 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
         total_items += len(p_checks)
         measured_total += len(measured)
 
+        total_possible = sum(float(c.get("weight", 1.0)) for c in p_checks)
         earned = sum(STATUS_SCORE[c["status"]] * float(c.get("weight", 1.0)) for c in measured)
         possible = sum(float(c.get("weight", 1.0)) for c in measured)
-        p_score = round((earned / possible) * 100, 1) if possible > 0 else None
+        evidence_share = round(possible / total_possible, 4) if total_possible > 0 else 0.0
+        has_enough = possible > 0 and evidence_share >= MIN_PILLAR_EVIDENCE_SHARE
 
-        p_entry = {
+        p_score = round((earned / possible) * 100, 1) if has_enough else None
+        p_entry: dict = {
             "label": PILLAR_LABELS[pid],
             "weight_pct": round(pweight * 100),
             "score": p_score,
             "grade": grade_band(p_score),
             "measured_checks": len(measured),
             "total_checks": len(p_checks),
+            "evidence_share": evidence_share,
+            "status": "scored" if has_enough else "insufficient_evidence",
         }
         if pid == "performance_cwv":
             data_sources: dict[str, int] = {}
@@ -374,10 +496,17 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
         if p_score is not None:
             weighted_sum += p_score * pweight
             active_weight_total += pweight
+            pillar_measured_weights[pid] = possible
+        else:
+            insufficient_pillars.append(pid)
 
     overall = round(weighted_sum / active_weight_total, 1) if active_weight_total > 0 else None
+    provisional = bool(insufficient_pillars) or active_weight_total < sum(PILLAR_WEIGHTS.values()) - 1e-9
+
     delta = None
-    warnings: list[str] = []
+    delta_lfl = None
+    lfl_count = 0
+    warnings: list[str] = list(override_warnings or [])
     if previous and isinstance(previous.get("overall_score"), (int, float)) and overall is not None:
         prev_rv = previous.get("rubric_version")
         if prev_rv and prev_rv != RUBRIC_VERSION:
@@ -385,14 +514,36 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
                 f"Rubric version mismatch (previous={prev_rv}, current={RUBRIC_VERSION}); score delta may not be directly comparable."
             )
         delta = round(overall - previous["overall_score"], 1)
+        prev_checks = previous.get("checks")
+        if isinstance(prev_checks, list):
+            curr_ids = {c["id"] for c in checks if c.get("status") in STATUS_SCORE}
+            prev_ids = {c["id"] for c in prev_checks if isinstance(c, dict) and c.get("status") in STATUS_SCORE}
+            shared = curr_ids & prev_ids
+            if curr_ids != prev_ids:
+                warnings.append(
+                    f"Measured check sets differ ({len(shared)} overlapping); compare `delta_like_for_like` rather than raw `delta_vs_previous`."
+                )
+            curr_lfl, lfl_count = _compute_weighted_score(checks, shared)
+            prev_lfl, _ = _compute_weighted_score(prev_checks, shared)
+            if curr_lfl is not None and prev_lfl is not None:
+                delta_lfl = round(curr_lfl - prev_lfl, 1)
 
     top_fixes = []
     for c in checks:
         if c["status"] in ("fail", "warn"):
-            loss = (1.0 - STATUS_SCORE[c["status"]]) * float(c.get("weight", 1.0)) * PILLAR_WEIGHTS.get(c["pillar"], 0.1) * 100
+            pid = c["pillar"]
+            p_meas_w = pillar_measured_weights.get(pid, 0.0)
+            if p_meas_w > 0 and active_weight_total > 0:
+                loss = (
+                    ((1.0 - STATUS_SCORE[c["status"]]) * float(c.get("weight", 1.0)) / p_meas_w)
+                    * (PILLAR_WEIGHTS.get(pid, 0.1) / active_weight_total)
+                    * 100.0
+                )
+            else:
+                loss = 0.0
             top_fixes.append({
                 "id": c["id"],
-                "pillar": PILLAR_LABELS.get(c["pillar"], c["pillar"]),
+                "pillar": PILLAR_LABELS.get(pid, pid),
                 "label": c["label"],
                 "status": c["status"],
                 "impact_points_est": round(loss, 1),
@@ -403,9 +554,13 @@ def compute_scorecard(checks: list[dict], domain: str = "", previous: dict | Non
     return {
         "domain": domain,
         "rubric_version": RUBRIC_VERSION,
+        "min_pillar_evidence_share": MIN_PILLAR_EVIDENCE_SHARE,
         "overall_score": overall,
+        "provisional": provisional,
         "grade": grade_band(overall),
         "delta_vs_previous": delta,
+        "delta_like_for_like": delta_lfl,
+        "like_for_like_check_count": lfl_count,
         "warnings": warnings,
         "measured_checks": measured_total,
         "total_checks": total_items,
@@ -423,17 +578,21 @@ def render_markdown(sc: dict) -> str:
     if sc.get("delta_vs_previous") is not None:
         d = sc["delta_vs_previous"]
         delta_str = f" (`{'+' if d >= 0 else ''}{d}` vs. previous)"
+    prov_lbl = " *(Provisional — one or more pillars below minimum evidence share)*" if sc.get("provisional") else ""
     lines = [
         f"# Audit Health Scorecard: {sc['domain'] or 'Website'}",
         "",
-        f"**Overall Rubric Score:** **{sc['overall_score']} / 100** (Grade `{sc['grade']}`){delta_str}  ",
+        f"**Overall Rubric Score:** **{sc['overall_score']} / 100** (Grade `{sc['grade']}`){delta_str}{prov_lbl}  ",
         f"**Measurement Coverage:** `{sc['coverage']}` *(unverified checks excluded from denominator)*",
         "",
         "| Pillar | Weight | Score | Grade | Coverage |",
         "| :--- | :--- | :--- | :--- | :--- |",
     ]
     for p in sc["pillars"].values():
-        sc_txt = f"{p['score']}/100" if p["score"] is not None else "Unverified"
+        if p.get("status") == "insufficient_evidence":
+            sc_txt = "Insufficient evidence"
+        else:
+            sc_txt = f"{p['score']}/100" if p["score"] is not None else "Unverified"
         lines.append(f"| {p['label']} | {p['weight_pct']}% | {sc_txt} | `{p['grade']}` | `{p['measured_checks']}/{p['total_checks']}` |")
     perf = sc["pillars"].get("performance_cwv") or {}
     perf_sources = perf.get("data_sources")
@@ -453,9 +612,46 @@ def render_markdown(sc: dict) -> str:
     return "\n".join(lines)
 
 
+def list_known_checks() -> list[dict]:
+    """Return catalog of all seeded, crawl, schema-report, and CrUX check IDs."""
+    sample_pf = {
+        "homepage_trace": {"final_status": 200, "cache_and_server_headers": {}, "security_headers_missing": []},
+        "host_variant_matrix": [{"enforces_https": True}],
+        "tls_check": {"openssl_verified": True},
+        "robots_txt": {"status": 200, "ai_crawler_policy": {"google_search": {"Googlebot": "allowed_root"}}},
+        "sitemap_check": {"root_status": 200, "total_urls_sampled": 1},
+        "homepage_html_quick_scan": {"quick_link_and_media_signals": {"img_count": 1, "img_missing_alt": 0}},
+    }
+    catalog = seed_checks_from_preflight(sample_pf)
+    catalog = apply_crawl_checks(catalog, {"summary": {"pages_crawled": 1, "issue_counts": {}}})
+    catalog = apply_psi_checks(
+        catalog,
+        {
+            "status": "ok",
+            "field_data_available": True,
+            "crux_field_metrics": {
+                "LCP_ms": {"category": "FAST"},
+                "INP_ms": {"category": "FAST"},
+                "CLS": {"category": "FAST"},
+            },
+        },
+    )
+    return [
+        {
+            "id": c["id"],
+            "pillar": c["pillar"],
+            "label": c["label"],
+            "default_weight": c["weight"],
+            "default_source": c["source"],
+        }
+        for c in catalog
+    ]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compute deterministic Audit Health Scorecard.")
-    ap.add_argument("preflight_json", help="Path to preflight.json")
+    ap.add_argument("preflight_json", nargs="?", help="Path to preflight.json")
+    ap.add_argument("--list-checks", action="store_true", help="Print all known check IDs, pillars, and default weights as JSON")
     ap.add_argument("--crawl", help="Optional site-crawl.json to score full-site findings automatically")
     ap.add_argument("--schema-report", help="Optional schema-report.json from schema_audit.py")
     ap.add_argument("--psi", help="Optional psi.json from psi_check.py (adds CrUX field CWV checks)")
@@ -465,10 +661,17 @@ def main() -> int:
     ap.add_argument("--markdown", help="Optional path to write Markdown scorecard summary")
     args = ap.parse_args()
 
+    if args.list_checks:
+        print(json.dumps({"rubric_version": RUBRIC_VERSION, "allowed_statuses": sorted(VALID_STATUSES), "checks": list_known_checks()}, indent=2))
+        return 0
+    if not args.preflight_json:
+        ap.error("preflight_json is required unless --list-checks is passed.")
+
     pf = json.loads(Path(args.preflight_json).read_text(encoding="utf-8"))
     domain = pf.get("canonical_domain_key") or pf.get("input_url", "")
     checks = seed_checks_from_preflight(pf)
     inputs_used = ["preflight"]
+    override_warnings: list[str] = []
 
     if args.crawl:
         crawl = json.loads(Path(args.crawl).read_text(encoding="utf-8"))
@@ -488,11 +691,11 @@ def main() -> int:
 
     if args.checks:
         overrides = json.loads(Path(args.checks).read_text(encoding="utf-8"))
-        checks = merge_overrides(checks, overrides)
+        checks = merge_overrides(checks, overrides, warnings=override_warnings)
         inputs_used.append("browser_overrides")
 
     prev = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else None
-    sc = compute_scorecard(checks, domain=domain, previous=prev, inputs_used=inputs_used)
+    sc = compute_scorecard(checks, domain=domain, previous=prev, inputs_used=inputs_used, override_warnings=override_warnings)
 
     if args.markdown:
         Path(args.markdown).write_text(render_markdown(sc), encoding="utf-8")

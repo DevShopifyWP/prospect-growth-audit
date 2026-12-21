@@ -51,7 +51,7 @@ class TestDriftMonitor(unittest.TestCase):
         prev = base_snap()
         curr = base_snap(
             snapshot_date="2026-12-20",
-            final_status=503,
+            final_status=404,
             redirect_count=2,
             x_robots_tag="noindex",
             meta_robots="noindex, nofollow",
@@ -80,7 +80,6 @@ class TestDriftMonitor(unittest.TestCase):
             "homepage_http_error",
             "x_robots_noindex_added",
             "meta_robots_noindex_added",
-            "canonical_changed",
             "tls_partial_chain_detected",
             "googlebot_blocked",
             "sitemap_broken",
@@ -91,6 +90,7 @@ class TestDriftMonitor(unittest.TestCase):
             "audit_score_dropped",
         ):
             self.assertEqual(by_rule.get(crit), "CRITICAL", f"Expected CRITICAL for {crit}")
+        self.assertEqual(by_rule.get("canonical_changed"), "WARNING")
         for warn in (
             "redirect_hops_increased",
             "title_changed",

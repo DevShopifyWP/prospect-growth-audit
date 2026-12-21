@@ -7,6 +7,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
+
 STAGING_HINTS = ("mybluehost.me", "wpengine.com", "kinsta.cloud", "pantheonsite.io", "staging.", "dev.", "localhost")
 
 DEPRECATED_OR_RESTRICTED = {
@@ -35,29 +38,71 @@ def _load_feature_status() -> dict[str, str]:
 
 FEATURE_STATUS_MESSAGES = _load_feature_status()
 
-REQUIRED_FIELDS = {
-    "Organization": ("name", "url"),
-    "LocalBusiness": ("name", "url", "address"),
-    "Product": ("name", "image", "offers"),
+REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "Product": ("name",),
     "ProductGroup": ("name", "hasVariant"),
     "Offer": ("price", "priceCurrency", "availability"),
     "AggregateOffer": ("lowPrice", "priceCurrency"),
-    "Article": ("headline", "image", "datePublished", "author"),
-    "NewsArticle": ("headline", "image", "datePublished", "author"),
+    "LocalBusiness": ("name", "address"),
     "BreadcrumbList": ("itemListElement",),
-    "SoftwareApplication": ("name", "applicationCategory"),
+    "SoftwareApplication": ("name", "offers.price"),
 }
 
-RECOMMENDED_FIELDS = {
-    "Organization": ("logo", "sameAs", "contactPoint"),
-    "LocalBusiness": ("telephone", "openingHoursSpecification", "geo"),
-    "Product": ("description", "brand", "sku"),
+REQUIRED_ONE_OF_FIELDS: dict[str, list[tuple[str, ...]]] = {
+    "SoftwareApplication": [("aggregateRating", "review")],
+    "Product": [("review", "aggregateRating", "offers")],
+}
+
+RECOMMENDED_FIELDS: dict[str, tuple[str, ...]] = {
+    "Organization": ("name", "url", "logo", "sameAs", "contactPoint"),
+    "LocalBusiness": ("url", "telephone", "openingHoursSpecification", "geo"),
+    "Product": ("description", "brand", "sku", "image"),
     "ProductGroup": ("variesBy", "productGroupID"),
     "AggregateOffer": ("highPrice", "offerCount", "availability"),
     "MerchantReturnPolicy": ("applicableCountry", "returnPolicyCategory", "merchantReturnDays", "returnFees"),
     "ShippingService": ("shippingConditions",),
-    "Article": ("dateModified", "publisher"),
+    "Article": ("headline", "image", "datePublished", "dateModified", "author"),
+    "NewsArticle": ("headline", "image", "datePublished", "dateModified", "author"),
+    "SoftwareApplication": ("applicationCategory", "operatingSystem"),
 }
+
+
+def _load_schema_requirements() -> None:
+    req_path = Path(__file__).resolve().parent.parent / "references" / "google-schema-requirements.json"
+    if not req_path.is_file():
+        return
+    try:
+        entries = json.loads(req_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(entries, list):
+        return
+    for e in entries:
+        if not isinstance(e, dict) or not e.get("type"):
+            continue
+        t = str(e["type"])
+        REQUIRED_FIELDS[t] = tuple(str(x) for x in (e.get("required") or ()))
+        groups = [tuple(str(x) for x in g) for g in (e.get("required_one_of") or ()) if isinstance(g, list) and g]
+        if groups:
+            REQUIRED_ONE_OF_FIELDS[t] = groups
+        else:
+            REQUIRED_ONE_OF_FIELDS.pop(t, None)
+        RECOMMENDED_FIELDS[t] = tuple(str(x) for x in (e.get("recommended") or ()))
+
+
+_load_schema_requirements()
+
+
+def _has_property(node: dict, path: str) -> bool:
+    parts = path.split(".")
+    curr: object = node
+    for part in parts:
+        if isinstance(curr, list):
+            return any(isinstance(el, dict) and _has_property(el, ".".join(parts[parts.index(part) :])) for el in curr)
+        if not isinstance(curr, dict) or part not in curr:
+            return False
+        curr = curr[part]
+    return curr is not None and curr != "" and curr != []
 
 
 def flatten_nodes(obj: object) -> list[dict]:
@@ -78,7 +123,7 @@ def flatten_nodes(obj: object) -> list[dict]:
     return out
 
 
-def audit_jsonld_blocks(blocks: list[str]) -> dict:
+def audit_jsonld_blocks(blocks: list[str], own_hosts: set[str] | None = None) -> dict:
     findings: list[dict] = []
     types_seen: list[str] = []
     invalid_syntax = 0
@@ -98,23 +143,33 @@ def audit_jsonld_blocks(blocks: list[str]) -> dict:
                 findings.append({"severity": "ERROR", "type": "Context", "block": idx, "message": "Missing `@context` referencing https://schema.org."})
 
         low = cleaned.lower()
-        for hint in STAGING_HINTS:
-            if hint in low:
-                findings.append({"severity": "ERROR", "type": "URL", "block": idx, "message": f"Staging/local domain leak (`{hint}`) inside JSON-LD."})
+        for hint in _rules.find_staging_urls(data, own_hosts=own_hosts):
+            findings.append({"severity": "ERROR", "type": "URL", "block": idx, "message": f"Staging/local domain leak (`{hint}`) inside JSON-LD URL field."})
         if re.search(r'http://(?!schema\.org\b)', low):
             findings.append({"severity": "WARNING", "type": "URL", "block": idx, "message": "Insecure `http://` URL found inside JSON-LD (prefer HTTPS)."})
 
+        sw_offer_ids: set[int] = set()
         for node in flatten_nodes(data):
             nt = node.get("@type")
             nt_list = [nt] if isinstance(nt, str) else ([str(x) for x in nt] if isinstance(nt, list) else [])
+            if "SoftwareApplication" in nt_list:
+                raw_off = node.get("offers")
+                off_items = raw_off if isinstance(raw_off, list) else ([raw_off] if isinstance(raw_off, dict) else [])
+                for off in off_items:
+                    if isinstance(off, dict):
+                        sw_offer_ids.add(id(off))
             for t in nt_list:
                 types_seen.append(t)
                 if t in FEATURE_STATUS_MESSAGES:
                     findings.append({"severity": "INFO", "type": t, "block": idx, "message": FEATURE_STATUS_MESSAGES[t]})
-                for req in REQUIRED_FIELDS.get(t, ()):
-                    val = node.get(req)
-                    if val is None or val == "" or val == []:
-                        findings.append({"severity": "ERROR", "type": t, "block": idx, "message": f"Missing required Google field `{req}` on `{t}`."})
+                if not (t == "Offer" and id(node) in sw_offer_ids):
+                    for req in REQUIRED_FIELDS.get(t, ()):
+                        if not _has_property(node, req):
+                            findings.append({"severity": "ERROR", "type": t, "block": idx, "message": f"Missing required Google field `{req}` on `{t}`."})
+                for group in REQUIRED_ONE_OF_FIELDS.get(t, []):
+                    if not any(_has_property(node, fld) for fld in group):
+                        opts = " or ".join(f"`{f}`" for f in group)
+                        findings.append({"severity": "ERROR", "type": t, "block": idx, "message": f"`{t}` requires at least one of: {opts}."})
                 for rec in RECOMMENDED_FIELDS.get(t, ()):
                     if not node.get(rec):
                         findings.append({"severity": "WARNING", "type": t, "block": idx, "message": f"Missing recommended field `{rec}` on `{t}`."})
@@ -174,24 +229,27 @@ def generate_verified_starter(facts: dict) -> dict:
             }
         graph.append(org)
 
-    if facts.get("product_name") and facts.get("price") is not None and facts.get("currency") and url:
+    product_url = (facts.get("product_url") or "").strip()
+    if facts.get("product_name") and facts.get("price") is not None and facts.get("currency"):
+        offer: dict = {
+            "@type": "Offer",
+            "priceCurrency": str(facts["currency"]),
+            "price": str(facts["price"]),
+            "availability": facts.get("availability", "https://schema.org/InStock"),
+        }
+        if product_url.startswith("https://"):
+            offer["url"] = product_url
         prod: dict = {
             "@type": "Product",
             "name": facts["product_name"],
-            "offers": {
-                "@type": "Offer",
-                "url": url,
-                "priceCurrency": str(facts["currency"]),
-                "price": str(facts["price"]),
-                "availability": facts.get("availability", "https://schema.org/InStock"),
-            },
+            "offers": offer,
         }
         if facts.get("product_image", "").startswith("https://"):
             prod["image"] = facts["product_image"]
         if facts.get("description"):
             prod["description"] = facts["description"]
-        if name:
-            prod["brand"] = {"@type": "Brand", "name": name}
+        if facts.get("brand"):
+            prod["brand"] = {"@type": "Brand", "name": str(facts["brand"]).strip()}
         graph.append(prod)
 
     if facts.get("breadcrumbs"):
@@ -209,6 +267,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Validate JSON-LD blocks and optionally generate verified starter schema.")
     ap.add_argument("--input", help="JSON file containing a list of raw JSON-LD strings (or a single .jsonld file)")
     ap.add_argument("--generate-from", help="JSON file of verified visible page facts to generate schema-fixes.jsonld")
+    ap.add_argument("--site-url", help="Audited site URL so its own hostname is ignored by staging checks")
     ap.add_argument("--out-report", help="Optional path for schema-report.json")
     ap.add_argument("--out-jsonld", help="Optional path for generated schema-fixes.jsonld")
     args = ap.parse_args()
@@ -237,7 +296,8 @@ def main() -> int:
     else:
         blocks = [raw]
 
-    report = audit_jsonld_blocks(blocks)
+    own_hosts = _rules.normalize_own_hosts([args.site_url]) if args.site_url else None
+    report = audit_jsonld_blocks(blocks, own_hosts=own_hosts)
     payload = json.dumps(report, indent=2)
     if args.out_report:
         Path(args.out_report).write_text(payload + "\n", encoding="utf-8")

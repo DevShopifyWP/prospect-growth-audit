@@ -36,7 +36,13 @@ class _MockSiteHandler(http.server.BaseHTTPRequestHandler):
             ),
             "/dup1": (200, "<html><head><title>Same Title</title></head><body><h1>One</h1><p>Short.</p></body></html>"),
             "/dup2": (200, "<html><head><title>Same Title</title></head><body><h1>Two</h1><p>Short.</p></body></html>"),
-            "/bad-schema": (200, '<html><head><title>Bad Schema</title><script type="application/ld+json">{broken staging.ex.com}</script></head><body><h1>Bad</h1></body></html>'),
+            "/bad-schema": (
+                200,
+                '<html><head><title>Bad Schema</title>'
+                '<script type="application/ld+json">{broken</script>'
+                '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","url":"https://staging.ex.com/"}</script>'
+                '</head><body><h1>Bad</h1></body></html>',
+            ),
             "/orphan": (200, "<html><head><title>Orphan</title></head><body><h1>Orphan</h1></body></html>"),
             "/d1": (200, "<html><head><title>D1</title></head><body><a href='/d2'>D2</a></body></html>"),
             "/d2": (200, "<html><head><title>D2</title></head><body><a href='/d3'>D3</a></body></html>"),
@@ -105,6 +111,7 @@ class TestSchemaAudit(unittest.TestCase):
             json.dumps({"@context": "https://schema.org", "@type": "HowTo", "name": "Step"}),
             json.dumps({"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": []}),
             json.dumps({"@context": "https://schema.org", "@type": "Product", "name": "Bike", "aggregateRating": {"ratingValue": "5"}, "url": "http://staging.ex.com/p"}),
+            json.dumps({"@context": "https://schema.org", "@type": "Product", "name": "Bare Bike"}),
             "{invalid json",
         ]
         res = sa.audit_jsonld_blocks(blocks)
@@ -112,7 +119,7 @@ class TestSchemaAudit(unittest.TestCase):
         msgs = " ".join(f["message"] for f in res["findings"])
         self.assertIn("September 2023", msgs)
         self.assertIn("August 2023", msgs)
-        self.assertIn("Missing required Google field `offers`", msgs)
+        self.assertIn("requires at least one of", msgs)
         self.assertIn("Staging/local domain leak", msgs)
         self.assertIn("aggregateRating", msgs)
 
@@ -171,10 +178,25 @@ class TestHTMLReportAndV31Modes(unittest.TestCase):
         self.assertEqual(res["ai_crawler_policy"]["bing_copilot_search"]["Bingbot"], "disallowed_root")
 
     def test_full_and_page_validator_modes(self):
+        full_audit = "\n".join([
+            "## 1. Executive Summary",
+            "## 2. Business & Buyer Context",
+            "## 3. Search Visibility",
+            "## 4. Competitor Comparison",
+            "## 5. Technical SEO",
+            "## 6. On-Page SEO",
+            "## 7. UI/UX, Accessibility & CRO",
+            "## 9. Search Evolution Readiness",
+            "## 10. Prioritized 90-Day Roadmap",
+            "All clear.",
+        ])
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
-            (d / "client-audit.md").write_text("## 1. Executive Summary\nAll clear.\n", encoding="utf-8")
+            (d / "client-audit.md").write_text(full_audit, encoding="utf-8")
             (d / "site-crawl.json").write_text(json.dumps({"summary": {"pages_crawled": 5}}), encoding="utf-8")
+            (d / "scorecard.json").write_text(json.dumps({"overall_score": 80, "coverage": "10/12", "rubric_disclaimer": "Note"}), encoding="utf-8")
+            (d / "schema-report.json").write_text(json.dumps({"blocks_analyzed": 1, "counts": {"ERROR": 0, "WARNING": 0, "INFO": 0}}), encoding="utf-8")
+            (d / "audit-report.html").write_text("<html><body><h1>Clean Report</h1></body></html>", encoding="utf-8")
             (d / "page-audit.md").write_text("# Single Page Audit\nClean findings.\n", encoding="utf-8")
             for mode in ("full", "page"):
                 r = subprocess.run([sys.executable, str(SCRIPTS / "validate_deliverables.py"), "--dir", str(d), "--mode", mode], capture_output=True, text=True)

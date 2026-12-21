@@ -5,9 +5,19 @@ description: Audits public websites for technical SEO, AI search readiness, Sche
 
 # Prospect Growth Audit
 
-A zero-dependency (`Python 3.11+` stdlib) consulting skill for **full-site audits (`full`)**, **single-page deep dives (`page`)**, **first-call live scores (`call`)**, **agency weekly monitoring (`weekly`)**, **in-house vertical reviews (`review`)**, and **prospect outreach (`prospect`, default)**.
+A zero-dependency (`Python 3.11+` stdlib) consulting skill for **full-site audits (`full`)**, **single-page deep dives (`page`)**, **first-call live scores (`call`)**, **agency weekly monitoring (`weekly`)**, **in-house vertical reviews (`review`)**, and **prospect outreach (`prospect`)**.
 
-Load `references/modes.md` for per-mode steps and exact deliverable lists.
+## Mode Routing Table
+| User Intent | Mode |
+| :--- | :--- |
+| Explicit cold email, outreach, lead, or `prospect` prompt | `prospect` |
+| Own site, *"audit my site"*, or pre-launch / internal review | `review` *(or `full` if full crawl requested)* |
+| Single URL deep dive | `page` |
+| Discovery call or live score | `call` |
+| Weekly monitoring or diff vs. prior run | `weekly` |
+| Ambiguous audit request with no outreach signal | `review` *(or ask 1 clarifying question)* |
+
+Load `references/modes.md` for per-mode steps and exact deliverable lists, and `references/scoring-handoff.md` for `--checks` overrides.
 
 ## Priority Hierarchy
 1. **Commercial & Acquisition Impact** (revenue offers, broken buy/enquiry paths, conversion friction)
@@ -28,4 +38,4 @@ Load `references/modes.md` for per-mode steps and exact deliverable lists.
 - **Scoring & Drift:** `scripts/score_audit.py` (`scoring.json` + `rubric_version`, `--crawl`, `--schema-report`, `--psi`, `--previous`) & `scripts/drift_monitor.py` (path-safe domain keys, `Bingbot`/`Applebot`, crawl deltas).
 - **Optional Field & GSC Inputs:** `scripts/psi_check.py` (CrUX/PSI with `PSI_API_KEY` env var preferred over `--api-key`) & `scripts/gsc_import.py` (`Queries.csv`/`Pages.csv`).
 - **Export & Validation:** `scripts/render_html_report.py` (XSS-safe print-to-PDF HTML, `gsc-insights.json` tables when present, Copy JSON-LD kit) & `scripts/validate_deliverables.py --mode <mode>` (optional `--agency-name` / `AUDIT_AGENCY_NAME`, `--require-footer`).
-- **References (load only as needed):** `references/modes.md`, `references/google-standards.md`, `references/inspection-checklists.md`, `references/ux-cro-probe.md`, `references/vertical-playbooks.md` (incl. Shopify), `references/audit-template.md`, `references/cold-email-spec.md`.
+- **References (load only as needed):** `references/modes.md`, `references/scoring-handoff.md`, `references/google-standards.md`, `references/google-feature-status.json`, `references/google-schema-requirements.json`, `references/inspection-checklists.md`, `references/ux-cro-probe.md`, `references/vertical-playbooks.md` (incl. Shopify), `references/audit-template.md`, `references/cold-email-spec.md`.

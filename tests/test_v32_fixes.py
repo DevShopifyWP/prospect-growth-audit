@@ -165,7 +165,7 @@ class TestScoreDriftSchemaAndHTMLV32(unittest.TestCase):
         sc = sc_mod.compute_scorecard(checks, domain="ex.test", inputs_used=["preflight", "crawl", "schema_report"])
         by_id = {c["id"]: c["status"] for c in sc["checks"]}
         self.assertEqual(by_id["crawl_broken_links"], "fail")
-        self.assertEqual(by_id["crawl_thin_pages"], "fail")
+        self.assertEqual(by_id["crawl_short_pages_review"], "not_applicable")
         self.assertEqual(by_id["rendered_schema"], "fail")
         self.assertEqual(sc["inputs_used"], ["preflight", "crawl", "schema_report"])
 
@@ -238,7 +238,8 @@ class TestScoreDriftSchemaAndHTMLV32(unittest.TestCase):
         self.assertIn('rel="noopener noreferrer"', out)
         self.assertNotIn("javascript:alert(1)", out)
         self.assertIn("Copy JSON-LD", out)
-        self.assertIn("schema-fixes.jsonld", out)
+        self.assertIn("Schema.org JSON-LD fix kit", out)
+        self.assertNotIn("schema-fixes.jsonld", out)
 
 
 if __name__ == "__main__":

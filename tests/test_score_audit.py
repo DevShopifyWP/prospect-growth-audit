@@ -99,14 +99,14 @@ class TestScoreAudit(unittest.TestCase):
         checks = sa.apply_psi_checks(sa.seed_checks_from_preflight(pf), psi)
         sc = sa.compute_scorecard(checks, domain="perf.test")
         perf = sc["pillars"]["performance_cwv"]
-        self.assertEqual(sc["rubric_version"], "1.1.0")
+        self.assertEqual(sc["rubric_version"], "1.2.0")
         self.assertEqual(perf["label"], "Performance & Core Web Vitals")
         self.assertEqual(perf["data_sources"], {"browser": 0, "crux": 3, "preflight": 1})
         self.assertIn("Sources: crux 3, preflight 1", sa.render_markdown(sc))
 
         events = dm.diff_snapshots(
-            {"rubric_version": "1.0.0", "overall_score": 80.0},
-            {"rubric_version": "1.1.0", "overall_score": 82.0},
+            {"rubric_version": "1.1.0", "overall_score": 80.0},
+            {"rubric_version": "1.2.0", "overall_score": 82.0},
         )
         self.assertTrue(any(e["rule"] == "rubric_version_mismatch" for e in events))
 

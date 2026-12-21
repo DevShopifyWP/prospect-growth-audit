@@ -19,6 +19,7 @@ from pathlib import Path
 
 # Reuse SSRF-safe safe_open & RFC 9309 robots helpers from sibling preflight_check.py
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _rules  # noqa: E402
 import preflight_check as pc  # noqa: E402
 
 SKIP_EXTENSIONS = (
@@ -219,7 +220,7 @@ def should_crawl(url: str, base_host: str) -> bool:
     return True
 
 
-def _extract_schema_info(chunks: list[str]) -> tuple[list[str], int, list[str]]:
+def _extract_schema_info(chunks: list[str], own_hosts: set[str] | None = None) -> tuple[list[str], int, list[str]]:
     types: set[str] = set()
     invalid_count = 0
     staging_hits: set[str] = set()
@@ -238,14 +239,13 @@ def _extract_schema_info(chunks: list[str]) -> tuple[list[str], int, list[str]]:
                 walk(item)
 
     for chunk in chunks:
-        low = chunk.lower()
-        for hint in pc.STAGING_DOMAIN_HINTS:
-            if hint in low:
-                staging_hits.add(hint)
         try:
-            walk(json.loads(chunk))
+            parsed = json.loads(chunk)
         except Exception:
             invalid_count += 1
+            continue
+        staging_hits.update(_rules.find_staging_urls(parsed, own_hosts=own_hosts))
+        walk(parsed)
     return sorted(types), invalid_count, sorted(staging_hits)
 
 
@@ -352,7 +352,8 @@ def analyze_page(url: str, fetched: dict, base_host: str) -> dict:
 
     title = " ".join("".join(p.title_parts).split()) or None
     h1_first = " ".join("".join(p.h1_parts).split()) or None
-    schema_types, invalid_blocks, staging_hits = _extract_schema_info(p.ld_json_chunks)
+    own_hosts = _rules.normalize_own_hosts({base_host, urllib.parse.urlparse(fetched.get("final_url", url)).hostname or ""})
+    schema_types, invalid_blocks, staging_hits = _extract_schema_info(p.ld_json_chunks, own_hosts=own_hosts)
     main_words = len(re.findall(r"\b[\w'-]+\b", " ".join(p.word_chunks)))
     all_words = len(re.findall(r"\b[\w'-]+\b", " ".join(p.all_word_chunks)))
     # Fall back to all visible words only if page has zero content outside nav/header/footer tags
@@ -438,7 +439,7 @@ def build_site_report(
     descs: dict[str, list[str]] = collections.defaultdict(list)
     h1s: dict[str, list[str]] = collections.defaultdict(list)
     missing_title, missing_desc, missing_h1, multi_h1 = [], [], [], []
-    thin_pages, noindex_pages, non_self_canonical, missing_canonical = [], [], [], []
+    short_pages_review, noindex_pages, non_self_canonical, missing_canonical = [], [], [], []
     deep_pages, invalid_schema_pages, staging_schema_pages, missing_alt_pages = [], [], [], []
     missing_lang_pages, error_pages, sitemap_non_200 = [], [], []
 
@@ -464,8 +465,8 @@ def build_site_report(
             multi_h1.append({"url": u, "h1_count": pg["h1_count"]})
         if pg.get("h1_first"):
             h1s[pg["h1_first"].strip().lower()].append(u)
-        if pg["word_count"] < 200 and not UTILITY_PATH_RE.search(urllib.parse.urlparse(u).path):
-            thin_pages.append({"url": u, "word_count": pg["word_count"]})
+        if pg["word_count"] < 50 and not UTILITY_PATH_RE.search(urllib.parse.urlparse(u).path):
+            short_pages_review.append({"url": u, "word_count": pg["word_count"]})
         is_noindex = "noindex" in str(pg.get("meta_robots") or "").lower() or "noindex" in str(pg.get("x_robots_tag") or "").lower()
         if is_noindex:
             noindex_pages.append(u)
@@ -490,7 +491,12 @@ def build_site_report(
     dup_titles = [{"title": k, "urls": v} for k, v in titles.items() if len(v) > 1]
     dup_descs = [{"description": k[:100], "urls": v} for k, v in descs.items() if len(v) > 1]
     dup_h1 = [{"h1": k, "urls": v} for k, v in h1s.items() if len(v) > 1]
-    orphan_sitemap = sorted(u for u in sitemap_urls if inlink_counts.get(u, 0) == 0 and u.rstrip("/") != start_url.rstrip("/"))
+    orphan_check_evaluated = not (hit_cap or sitemap_truncated)
+    orphan_sitemap = (
+        sorted(u for u in sitemap_urls if inlink_counts.get(u, 0) == 0 and u.rstrip("/") != start_url.rstrip("/"))
+        if orphan_check_evaluated
+        else []
+    )
 
     # hreflang reciprocity checks across crawled pages
     hreflang_map: dict[str, set[str]] = {
@@ -518,12 +524,13 @@ def build_site_report(
             if self_norm not in hreflang_map[tgt]:
                 hreflang_missing_return.append({"from": pg["url"], "to": tgt})
 
-    issues = {
+    blocked_sm_sorted = sorted(robots_blocked_sitemap or [])
+    raw_issues: dict[str, list] = {
         "error_pages_4xx_5xx": error_pages,
-        "broken_internal_links": broken_links[:100],
-        "redirecting_internal_links": redirecting_links[:100],
-        "sitemap_urls_non_200": sitemap_non_200[:100],
-        "robots_blocked_sitemap_urls": sorted(robots_blocked_sitemap or [])[:100],
+        "broken_internal_links": broken_links,
+        "redirecting_internal_links": redirecting_links,
+        "sitemap_urls_non_200": sitemap_non_200,
+        "robots_blocked_sitemap_urls": blocked_sm_sorted,
         "missing_titles": missing_title,
         "duplicate_titles": dup_titles,
         "missing_meta_descriptions": missing_desc,
@@ -531,20 +538,35 @@ def build_site_report(
         "missing_h1": missing_h1,
         "duplicate_h1": dup_h1,
         "multiple_h1": multi_h1,
-        "thin_pages_under_200_words": thin_pages,
+        "short_pages_under_50_words_review": short_pages_review,
+        "thin_pages_under_200_words": short_pages_review,
         "noindex_pages": noindex_pages,
         "missing_canonical": missing_canonical,
         "non_self_canonicals": non_self_canonical,
         "missing_html_lang": missing_lang_pages,
-        "hreflang_missing_return_tags": hreflang_missing_return[:100],
-        "hreflang_missing_self_reference": hreflang_missing_self[:100],
-        "hreflang_missing_x_default": hreflang_missing_x_default[:100],
-        "orphan_sitemap_urls": orphan_sitemap[:100],
+        "hreflang_missing_return_tags": hreflang_missing_return,
+        "hreflang_missing_self_reference": hreflang_missing_self,
+        "hreflang_missing_x_default": hreflang_missing_x_default,
+        "orphan_sitemap_urls": orphan_sitemap,
         "deep_pages_over_3_clicks": deep_pages,
         "invalid_json_ld_pages": invalid_schema_pages,
         "staging_schema_pages": staging_schema_pages,
         "pages_with_missing_img_alt": missing_alt_pages,
     }
+    capped_keys = {
+        "broken_internal_links",
+        "redirecting_internal_links",
+        "sitemap_urls_non_200",
+        "robots_blocked_sitemap_urls",
+        "hreflang_missing_return_tags",
+        "hreflang_missing_self_reference",
+        "hreflang_missing_x_default",
+        "orphan_sitemap_urls",
+    }
+    issue_counts: dict[str, int | None] = {k: len(v) for k, v in raw_issues.items()}
+    if not orphan_check_evaluated:
+        issue_counts["orphan_sitemap_urls"] = None
+    issues = {k: (v[:100] if k in capped_keys else v) for k, v in raw_issues.items()}
 
     sm_crawled = sum(1 for u in sitemap_urls if u in by_url)
     sm_total = len(sitemap_urls)
@@ -580,7 +602,8 @@ def build_site_report(
         "crawl_delay_capped": bool(crawl_delay_capped),
         "effective_delay_sec": effective_delay,
         "user_agent_used": user_agent_used or pc.DEFAULT_USER_AGENT,
-        "issue_counts": {k: len(v) for k, v in issues.items()},  # type: ignore[arg-type]
+        "orphan_check_evaluated": orphan_check_evaluated,
+        "issue_counts": issue_counts,
     }
     return {"summary": summary, "issues": issues, "pages": pages}
 
@@ -617,7 +640,7 @@ def render_markdown(report: dict) -> str:
         ("missing_h1", "Missing `<h1>`"),
         ("duplicate_h1", "Duplicate `<h1>` groups"),
         ("multiple_h1", "Multiple `<h1>` tags"),
-        ("thin_pages_under_200_words", "Thin pages (`<200` main-content words)"),
+        ("short_pages_under_50_words_review", "Short pages for manual review (`<50` words, unscored)"),
         ("noindex_pages", "`noindex` pages"),
         ("missing_canonical", "Indexable pages missing canonical"),
         ("non_self_canonicals", "Non-self canonicals (resolved)"),
@@ -632,7 +655,9 @@ def render_markdown(report: dict) -> str:
         ("pages_with_missing_img_alt", "Pages with missing image `alt`"),
     ]
     for key, label in labels:
-        lines.append(f"| {label} | `{ic.get(key, 0)}` |")
+        val = ic.get(key, 0)
+        disp = "not evaluated (crawl capped or sitemap truncated)" if val is None else f"`{val}`"
+        lines.append(f"| {label} | {disp} |")
     lines.append("")
     lines.append("*Note: Static HTML crawl cannot detect client-side JS-injected JSON-LD; verify flagged schema pages in a rendered browser or Google Rich Results Test.*")
     lines.append("")

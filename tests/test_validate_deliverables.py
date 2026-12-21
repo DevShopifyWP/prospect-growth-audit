@@ -42,9 +42,9 @@ class TestValidateDeliverables(unittest.TestCase):
         self.assertIn("bullet", joined)
 
     def test_anti_myth_is_negation_aware(self):
-        ok_errs, _, _ = vd.validate_audit("No special markup or llms.txt files are required for Google Search visibility.")
+        ok_errs, _, _ = vd.validate_audit("No special markup or llms.txt files are required for Google Search visibility.", require_sections=False)
         self.assertEqual(ok_errs, [])
-        bad_errs, _, _ = vd.validate_audit("Adding llms.txt is required for Google Search rankings.")
+        bad_errs, _, _ = vd.validate_audit("Adding llms.txt is required for Google Search rankings.", require_sections=False)
         self.assertTrue(any("anti-myth" in e.lower() for e in bad_errs))
 
     def test_leaked_internal_tags_caught(self):
@@ -67,13 +67,27 @@ class TestValidateDeliverables(unittest.TestCase):
         self.assertTrue(any("rating" in w.lower() for w in warns3))
 
     def test_cli_modes_and_agency_flag(self):
+        full_audit = "\n".join([
+            "## 1. Executive Summary",
+            "## 2. Business & Buyer Context",
+            "## 3. Search Visibility",
+            "## 4. Competitor Comparison",
+            "## 5. Technical SEO",
+            "## 6. On-Page SEO",
+            "## 7. UI/UX, Accessibility & CRO",
+            "## 9. Search Evolution Readiness",
+            "## 10. Prioritized 90-Day Roadmap",
+            "Test",
+        ])
+        reply_notes = " ".join(["Thanks for replying."] + ["Here is a verified finding on the pricing page."] * 25)
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             (d / "scorecard.json").write_text(json.dumps({"overall_score": 78, "coverage": "15/20 checks measured", "rubric_disclaimer": "Rubric only."}), encoding="utf-8")
             (d / "call-summary.md").write_text("# Call Brief\n\nAudit Health Rubric: 78/100 (15/20 measured).\n", encoding="utf-8")
             (d / "drift-report.md").write_text("# Weekly Drift Report\n\n0 CRITICAL\n", encoding="utf-8")
             (d / "cold-email.md").write_text(GOOD_EMAIL, encoding="utf-8")
-            (d / "client-audit.md").write_text("## 1. Executive Summary\nTest\n", encoding="utf-8")
+            (d / "reply-notes.md").write_text(reply_notes, encoding="utf-8")
+            (d / "client-audit.md").write_text(full_audit, encoding="utf-8")
 
             for mode in ("call", "weekly", "review", "prospect"):
                 r = subprocess.run([sys.executable, str(SCRIPTS / "validate_deliverables.py"), "--dir", str(d), "--mode", mode, "--agency-name", "SecretAgency"], capture_output=True, text=True)

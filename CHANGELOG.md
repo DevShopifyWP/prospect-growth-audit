@@ -1,5 +1,23 @@
 # Changelog
 
+## v4.3.0 (2026-12-21)
+- **Scoring (`rubric_version` `1.2.0`):**
+  - Added shared `scripts/_rules.py` with RFC 9111 `classify_cache_control()` (`no-store` → `fail`, `no-cache` → `warn` at lower weight `1.0`) and URL-host-only `find_staging_urls()` / `check_staging_url()` ignoring the audited site's own host (#1, #4).
+  - Added `min_pillar_evidence_share` (`0.30`) in `scoring.json`; pillars below threshold report `insufficient_evidence` and mark overall score `provisional: true` (#1).
+  - Fixed `top_fixes` impact math to divide by measured pillar weight and active total weight (true renormalized recovery points) (#1).
+  - Mapped missing `robots.txt` / sitemap statuses to `unverified` (never `fail`) and treated `404 robots.txt` as `pass` (#1).
+  - Added `delta_like_for_like`, `--list-checks`, and strict override validation (allowed statuses, finite weights `0–5`, warnings on unknown IDs) (#2, #7).
+- **Weekly Monitoring & Googlebot Sampling:**
+  - `drift_monitor.py` now marks 5xx/unreachable/missing-HTML runs `"degraded": true`, emits only `homepage_http_error`, preserves `latest.json`, skips degraded baselines, fixes canonical change severity (`CRITICAL` only on removal, `WARNING` otherwise), and computes like-for-like deltas while suppressing score events across mismatched rubric versions or check sets (#2).
+  - `preflight_check.py` tests homepage + up to 25 sampled sitemap URLs against `Googlebot` in `robots.txt` (`robots_txt.googlebot_blocked_sample`); `score_audit.py` scores it (`warn`/`fail`) and `drift_monitor.py` alarms `CRITICAL` on increases (#3).
+- **Schema & Crawler Accuracy:**
+  - Added sourced `references/google-schema-requirements.json` (verified from `developers.google.com`): corrected `Organization` (no required fields), `Article`/`NewsArticle` (no required fields), `SoftwareApplication` (`name`, `offers.price`, one of `aggregateRating`/`review`), `Product` snippets (`name`, one of `review`/`aggregateRating`/`offers`), and `LocalBusiness` (`name`, `address`); fixed `generate_verified_starter()` to never fabricate `brand` or reuse homepage as `offers.url` (#4).
+  - `crawl_site.py` now computes `issue_counts` before slicing lists to `100`, gates orphan detection when `crawl_hit_cap` or `sitemap_truncated` is true (`orphan_check_evaluated: false`), and turns thin pages into unscored `short_pages_under_50_words_review` (`<50` words) (#5).
+- **Deliverable Gate, Privacy Wall & Routing (Breaking):**
+  - `validate_deliverables.py` enforces per-mode required files matching `README.md`, makes missing mandatory headings errors for `full`/`prospect`/`review` (Section 8 remains conditional), and runs internal-term leak checks on `weekly-delta.md`, `drift-report.md`, and visible text of `audit-report.html` (#6).
+  - `render_html_report.py` removes `(schema-fixes.jsonld)` from the client heading (`Schema.org JSON-LD fix kit`) and renders ordered Markdown lists as `<ol>` (#6).
+  - Updated `SKILL.md` with a 6-line mode routing table (ambiguous audits without outreach signals default to `review` instead of `prospect`), added `references/scoring-handoff.md`, and regenerated `tests/fixtures/scorecard_golden.json` and `examples/sample-audit/` (#7).
+
 ## v4.2.0 (2026-12-20)
 - **Security/Correctness:**
   - `crawl_site.py` now fails closed on `5xx`/unreachable `robots.txt` (`stop_reason: "robots_unreachable"`, RFC 9309 §2.3.1), while `3xx`/`4xx` still allow crawling; exposes `robots_status` in `summary` and Markdown (T1).

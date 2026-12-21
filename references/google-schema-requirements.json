@@ -1,0 +1,110 @@
+[
+  {
+    "type": "Organization",
+    "required": [],
+    "required_one_of": [],
+    "recommended": ["name", "url", "logo", "sameAs", "contactPoint"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/organization",
+    "verified_on": "2026-12-20",
+    "note": "Google states there are no required properties for Organization; add as many relevant properties as possible."
+  },
+  {
+    "type": "Article",
+    "required": [],
+    "required_one_of": [],
+    "recommended": ["headline", "image", "datePublished", "dateModified", "author"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/article",
+    "verified_on": "2026-12-20",
+    "note": "Google states there are no required properties for Article; add properties that apply to your content."
+  },
+  {
+    "type": "NewsArticle",
+    "required": [],
+    "required_one_of": [],
+    "recommended": ["headline", "image", "datePublished", "dateModified", "author"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/article",
+    "verified_on": "2026-12-20",
+    "note": "Follows the Article structured data guide; no required properties."
+  },
+  {
+    "type": "SoftwareApplication",
+    "required": ["name", "offers.price"],
+    "required_one_of": [["aggregateRating", "review"]],
+    "recommended": ["applicationCategory", "operatingSystem"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/software-app",
+    "verified_on": "2026-12-20",
+    "note": "Requires name, offers.price, and one of aggregateRating or review; applicationCategory and operatingSystem are recommended."
+  },
+  {
+    "type": "Product",
+    "required": ["name"],
+    "required_one_of": [["review", "aggregateRating", "offers"]],
+    "recommended": ["description", "brand", "sku", "image"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/product-snippet",
+    "verified_on": "2026-12-20",
+    "note": "Product snippet minimum: name plus one of review, aggregateRating, or offers. Merchant listings additionally require image and full offers."
+  },
+  {
+    "type": "ProductGroup",
+    "required": ["name", "hasVariant"],
+    "required_one_of": [],
+    "recommended": ["variesBy", "productGroupID"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/product-variants",
+    "verified_on": "2026-12-20",
+    "note": "Verification scope: product variants."
+  },
+  {
+    "type": "Offer",
+    "required": ["price", "priceCurrency", "availability"],
+    "required_one_of": [],
+    "recommended": [],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/merchant-listing",
+    "verified_on": "2026-12-20",
+    "note": "Verification scope: merchant listing offers."
+  },
+  {
+    "type": "AggregateOffer",
+    "required": ["lowPrice", "priceCurrency"],
+    "required_one_of": [],
+    "recommended": ["highPrice", "offerCount", "availability"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/product-snippet",
+    "verified_on": "2026-12-20",
+    "note": "Verification scope: aggregate offer range."
+  },
+  {
+    "type": "LocalBusiness",
+    "required": ["name", "address"],
+    "required_one_of": [],
+    "recommended": ["url", "telephone", "openingHoursSpecification", "geo"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/local-business",
+    "verified_on": "2026-12-20",
+    "note": "Google requires name and address for LocalBusiness; url, telephone, openingHoursSpecification, and geo are recommended."
+  },
+  {
+    "type": "BreadcrumbList",
+    "required": ["itemListElement"],
+    "required_one_of": [],
+    "recommended": [],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/breadcrumb",
+    "verified_on": "2026-12-20",
+    "note": "Requires itemListElement array of sequential ListItem nodes."
+  },
+  {
+    "type": "MerchantReturnPolicy",
+    "required": [],
+    "required_one_of": [],
+    "recommended": ["applicableCountry", "returnPolicyCategory", "merchantReturnDays", "returnFees"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/return-policy",
+    "verified_on": "2026-12-20",
+    "note": "Verification scope: merchant return policies."
+  },
+  {
+    "type": "ShippingService",
+    "required": [],
+    "required_one_of": [],
+    "recommended": ["shippingConditions"],
+    "source_url": "https://developers.google.com/search/docs/appearance/structured-data/shipping-policy",
+    "verified_on": "2026-12-20",
+    "note": "Verification scope: shipping policy baseline."
+  }
+]

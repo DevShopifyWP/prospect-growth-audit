@@ -1,6 +1,7 @@
 {
-  "rubric_version": "1.1.0",
+  "rubric_version": "1.2.0",
   "overall_score": 100.0,
+  "provisional": true,
   "grade": "A",
   "coverage": "16/24 checks measured",
   "pillars": {
@@ -10,15 +11,19 @@
       "score": 100.0,
       "grade": "A",
       "measured_checks": 7,
-      "total_checks": 7
+      "total_checks": 7,
+      "evidence_share": 1.0,
+      "status": "scored"
     },
     "performance_cwv": {
       "label": "Performance & Core Web Vitals",
       "weight_pct": 15,
-      "score": 100.0,
-      "grade": "A",
+      "score": null,
+      "grade": "N/A",
       "measured_checks": 1,
       "total_checks": 3,
+      "evidence_share": 0.1818,
+      "status": "insufficient_evidence",
       "data_sources": {
         "browser": 0,
         "preflight": 1
@@ -30,15 +35,19 @@
       "score": 100.0,
       "grade": "A",
       "measured_checks": 4,
-      "total_checks": 5
+      "total_checks": 5,
+      "evidence_share": 0.7143,
+      "status": "scored"
     },
     "structured_data": {
       "label": "Structured Data & Schema",
       "weight_pct": 15,
-      "score": 100.0,
-      "grade": "A",
+      "score": null,
+      "grade": "N/A",
       "measured_checks": 1,
-      "total_checks": 2
+      "total_checks": 2,
+      "evidence_share": 0.2857,
+      "status": "insufficient_evidence"
     },
     "ai_search_readiness": {
       "label": "AI Search Access & Readiness",
@@ -46,15 +55,19 @@
       "score": 100.0,
       "grade": "A",
       "measured_checks": 2,
-      "total_checks": 3
+      "total_checks": 3,
+      "evidence_share": 0.6923,
+      "status": "scored"
     },
     "ux_accessibility_cro": {
       "label": "UI/UX, Accessibility & CRO",
       "weight_pct": 20,
-      "score": 100.0,
-      "grade": "A",
+      "score": null,
+      "grade": "N/A",
       "measured_checks": 1,
-      "total_checks": 4
+      "total_checks": 4,
+      "evidence_share": 0.2,
+      "status": "insufficient_evidence"
     }
   }
 }

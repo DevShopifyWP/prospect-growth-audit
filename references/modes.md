@@ -10,8 +10,8 @@ Load this reference when selecting exact steps and deliverables for a requested 
    - `scripts/psi_check.py "<URL>" --out psi.json` (prefer setting `PSI_API_KEY` env var over `--api-key` for CrUX field metrics)
    - `scripts/gsc_import.py "<Queries.csv>" --out gsc-insights.json --markdown gsc-insights.md` (rendered automatically in `audit-report.html`)
 4. Run bounded Playwright & Chrome DevTools MCP checks (`references/ux-cro-probe.md` + matching `references/vertical-playbooks.md`).
-5. Audit & generate verified Schema.org JSON-LD via `scripts/schema_audit.py`.
-6. Score via `scripts/score_audit.py` passing `--crawl`, `--schema-report`, `--psi psi.json` (if run), and `--checks`.
+5. Audit & generate verified Schema.org JSON-LD via `scripts/schema_audit.py --site-url "<URL>"`.
+6. Score via `scripts/score_audit.py` passing `--crawl`, `--schema-report`, `--psi psi.json` (if run), and `--checks` (see `references/scoring-handoff.md`; leave browser checks unset if tools are unavailable).
 7. Write `client-audit.md` (with `P0–P3` Master Plan), export `audit-report.html` via `scripts/render_html_report.py`, and validate via `scripts/validate_deliverables.py --mode full`.
 
 ## 2. `page` — In-Depth Single-URL Audit
@@ -20,7 +20,7 @@ Load this reference when selecting exact steps and deliverables for a requested 
 3. Run `scripts/schema_audit.py` and emit verified `schema-fixes.jsonld`.
 4. Score via `scripts/score_audit.py`, write `page-audit.md`, export `audit-report.html`, and validate with `--mode page`.
 
-## 3. `prospect` *(default)* — Pre-Engagement Audit & Cold Outreach
+## 3. `prospect` — Pre-Engagement Audit & Cold Outreach
 1. Run `preflight_check.py`, business/entity transition check, and Fit Gate (`GO` | `PIVOT` | `DISQUALIFY` — stop at `private-brief.md` if `DISQUALIFY`).
 2. Inspect Homepage + 2–3 money pages + 1 conversion flow + live SERPs + 3–5 competitors.
 3. Score via `score_audit.py`; generate `schema-fixes.jsonld` if missing/broken.

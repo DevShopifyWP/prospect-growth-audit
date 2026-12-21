@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Acme Demo Co — Audit Report (Synthetic Example)</title>
+<title>Acme Demo Co - Audit Report (Synthetic Example)</title>
 <style>
   :root { --bg:#f8fafc; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --accent:#0f766e; }
   * { box-sizing:border-box; }
@@ -26,6 +26,7 @@
   .p-val { font-size:1.15rem; font-weight:700; margin:4px 0; }
   .p-meta { font-size:.78rem; color:var(--muted); }
   .badge { background:#e2e8f0; color:#0f172a; border-radius:6px; padding:1px 6px; font-size:.78rem; }
+  .warn-badge { background:#fef3c7; color:#92400e; }
   .disclaimer { font-size:.82rem; color:var(--muted); margin:12px 0 0; font-style:italic; }
   .sec-tag { display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); margin-bottom:6px; }
   .table-wrap { overflow-x:auto; }
@@ -40,10 +41,11 @@
 </head>
 <body>
 <div class="wrap">
-  <header><h1>Acme Demo Co — Audit Report (Synthetic Example)</h1><button class="print-btn" onclick="window.print()">Print / Save PDF</button></header>
-  <section class="hero"><div class="score-box"><div class="score-num">74.2</div><div class="score-sub">Grade C · 19/25 checks measured <span class="delta">+4.5 vs prev</span></div></div><div class="pillars"><div class="pillar"><div class="p-label">Technical &amp; Crawl</div><div class="p-val">82.0/100 <span class="badge">B</span></div><div class="p-meta">7/7 measured · 20% weight</div></div><div class="pillar"><div class="p-label">Performance &amp; CWV (Lab)</div><div class="p-val">50.0/100 <span class="badge">F</span></div><div class="p-meta">1/3 measured · 15% weight</div></div><div class="pillar"><div class="p-label">On-Page &amp; Content</div><div class="p-val">70.0/100 <span class="badge">C</span></div><div class="p-meta">4/5 measured · 15% weight</div></div><div class="pillar"><div class="p-label">Structured Data &amp; Schema</div><div class="p-val">65.0/100 <span class="badge">D</span></div><div class="p-meta">2/2 measured · 15% weight</div></div><div class="pillar"><div class="p-label">AI Search Access &amp; Readiness</div><div class="p-val">100.0/100 <span class="badge">A</span></div><div class="p-meta">2/3 measured · 15% weight</div></div><div class="pillar"><div class="p-label">UI/UX, Accessibility &amp; CRO</div><div class="p-val">75.0/100 <span class="badge">C</span></div><div class="p-meta">3/5 measured · 20% weight</div></div></div><p class="disclaimer">Evidence-based Audit Health Rubric computed strictly from measured checklist items (unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction.</p></section>
+  <header><h1>Acme Demo Co - Audit Report (Synthetic Example)</h1><button class="print-btn" onclick="window.print()">Print / Save PDF</button></header>
+  <section class="hero"><div class="score-box"><div class="score-num">74.2</div><div class="score-sub">Grade C · 19/25 checks measured <span class="delta">+4.5 vs prev</span></div></div><div class="pillars"><div class="pillar"><div class="p-label">Technical &amp; Crawl</div><div class="p-val">82.0/100 <span class="badge">B</span></div><div class="p-meta">7/7 measured · 20% weight</div></div><div class="pillar"><div class="p-label">Performance &amp; Core Web Vitals</div><div class="p-val">Unverified <span class="badge">N/A</span></div><div class="p-meta">1/3 measured · 15% weight</div></div><div class="pillar"><div class="p-label">On-Page &amp; Content</div><div class="p-val">70.0/100 <span class="badge">C</span></div><div class="p-meta">4/5 measured · 15% weight</div></div><div class="pillar"><div class="p-label">Structured Data &amp; Schema</div><div class="p-val">65.0/100 <span class="badge">D</span></div><div class="p-meta">2/2 measured · 15% weight</div></div><div class="pillar"><div class="p-label">AI Search Access &amp; Readiness</div><div class="p-val">100.0/100 <span class="badge">A</span></div><div class="p-meta">2/3 measured · 15% weight</div></div><div class="pillar"><div class="p-label">UI/UX, Accessibility &amp; CRO</div><div class="p-val">75.0/100 <span class="badge">C</span></div><div class="p-meta">3/5 measured · 20% weight</div></div></div><p class="disclaimer">Evidence-based Audit Health Rubric computed strictly from measured checklist items (unverified checks excluded from the denominator). Not a Google ranking score or AI citation prediction.</p></section>
   
-  <section class="card"><div class="sec-tag">Verified Fix Kit</div><div class="kit-head"><h2>Schema.org JSON-LD (schema-fixes.jsonld)</h2><button class="copy-btn" type="button" onclick="copySchema(this)">Copy JSON-LD</button></div><pre><code id="schema-kit">{
+  
+  <section class="card"><div class="sec-tag">Verified Fix Kit</div><div class="kit-head"><h2>Schema.org JSON-LD fix kit</h2><button class="copy-btn" type="button" onclick="copySchema(this)">Copy JSON-LD</button></div><pre><code id="schema-kit">{
   &quot;@context&quot;: &quot;https://schema.org&quot;,
   &quot;@graph&quot;: [
     {
@@ -78,13 +80,13 @@
 <p><strong>Overall Rubric Score:</strong> <strong>74.2 / 100</strong> (Grade <code>C</code>, <code>+4.5</code> vs. previous)</p>
 <p><strong>Measurement Coverage:</strong> <code>19/25 checks measured</code> | <strong>Sitemap Coverage:</strong> Sampled 48 of 48 discovered sitemap URLs</p>
 <h2>Top 5 Fixes</h2>
-<ul>
+<ol>
 <li><strong>[P0] Fix broken checkout CTA link</strong> (<code>/products/trail-widget</code>, Low effort)</li>
 <li><strong>[P1] Enable full-page caching on public templates</strong> (homepage, Medium effort)</li>
 <li><strong>[P1] Add unique meta descriptions on 6 commercial pages</strong> (Low effort)</li>
 <li><strong>[P1] Deploy verified <code>Product</code> + <code>Organization</code> JSON-LD</strong> (<code>schema-fixes.jsonld</code>, Low effort)</li>
 <li><strong>[P2] Expand 3 thin category landing pages (<code>&lt;200</code> main words)</strong> (Medium effort)</li>
-</ul>
+</ol>
 <p><em>Evidence-based Audit Health Rubric computed strictly from measured checklist items. Not a Google ranking score or AI citation prediction.</em></p></section>
 </div>
 <script>

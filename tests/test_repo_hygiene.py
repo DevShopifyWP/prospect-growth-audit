@@ -60,6 +60,7 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "scoring.json",
             ".gitignore",
             ".github/workflows/ci.yml",
+            "scripts/_rules.py",
             "scripts/_version.py",
             "scripts/crawl_site.py",
             "scripts/preflight_check.py",
@@ -73,10 +74,12 @@ class TestPublicRepoHygiene(unittest.TestCase):
             "references/audit-template.md",
             "references/cold-email-spec.md",
             "references/google-feature-status.json",
+            "references/google-schema-requirements.json",
             "references/google-standards.md",
             "references/inspection-checklists.md",
             "references/modes.md",
             "references/schema-playbook.md",
+            "references/scoring-handoff.md",
             "references/ux-cro-probe.md",
             "references/vertical-playbooks.md",
         ]
@@ -145,6 +148,19 @@ class TestPublicRepoHygiene(unittest.TestCase):
         self.assertGreater(len(refs), 0)
         for name in refs:
             self.assertTrue((ROOT / "scripts" / name).is_file(), f"README references missing script: scripts/{name}")
+
+    def test_scoring_handoff_ids_match_list_checks(self):
+        import sys
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import score_audit as sa  # noqa: E402
+
+        known = {c["id"] for c in sa.list_known_checks()}
+        handoff = (ROOT / "references/scoring-handoff.md").read_text(encoding="utf-8")
+        doc_ids = set(re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", handoff, flags=re.MULTILINE))
+        self.assertGreaterEqual(len(doc_ids), 8)
+        missing = doc_ids - known
+        self.assertEqual(missing, set(), f"Documented check IDs not in --list-checks: {sorted(missing)}")
 
 
 if __name__ == "__main__":
